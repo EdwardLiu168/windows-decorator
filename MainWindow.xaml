@@ -457,6 +457,9 @@
                                             BorderThickness="0" Cursor="Hand" Click="ApplyColor_Click"
                                            />
                                 </Grid>
+                                <CheckBox x:Name="AlbumColorCheck" Content="根据专辑颜色自动变色"
+                                          Foreground="White" Margin="0,14,0,0"
+                                          Checked="AlbumColor_Changed" Unchecked="AlbumColor_Changed"/>
                                 <CheckBox x:Name="LiquidGlassCheck" Content="液态玻璃效果"
                                           Foreground="White" Margin="0,14,0,0"
                                           Checked="LiquidGlass_Changed" Unchecked="LiquidGlass_Changed"/>

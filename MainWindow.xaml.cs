@@ -198,6 +198,7 @@ public partial class MainWindow : Window
         AutoStartCheck.IsChecked = IsAutoStartEnabled();
         OpacitySlider.Value = s.IslandOpacity;
         LiquidGlassCheck.IsChecked = s.LiquidGlass;
+        AlbumColorCheck.IsChecked = s.AlbumColor;
         CustomColorBox.Text = s.IslandColor;
         ApplyIslandColor(s.IslandColor, s.IslandOpacity);
         BuildColorPresets();
@@ -327,6 +328,72 @@ public partial class MainWindow : Window
         _settings.Settings.IslandColor = hex;
         ApplyIslandColor(hex, _settings.Settings.IslandOpacity);
         _settings.Save();
+    }
+
+    private void AlbumColor_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_settings is null || AlbumColorCheck is null) return;
+        _settings.Settings.AlbumColor = AlbumColorCheck.IsChecked == true;
+        _settings.Save();
+        if (!_settings.Settings.AlbumColor)
+        {
+            ApplyIslandColor(_settings.Settings.IslandColor,
+                _settings.Settings.IslandOpacity);
+            LyricText.Foreground = Brush("#7DD3FC");
+            CapsuleLyricText.Foreground = Brush("#7DD3FC");
+        }
+        else if (_media?.CoverBytes is not null)
+        {
+            ApplyAlbumColor(_media.CoverBytes);
+        }
+    }
+
+    /// <summary>从专辑封面提取主色，应用到岛背景与歌词颜色。</summary>
+    private void ApplyAlbumColor(byte[] coverBytes)
+    {
+        try
+        {
+            var image = new BitmapImage();
+            using var ms = new MemoryStream(coverBytes);
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.DecodePixelWidth = 32;
+            image.DecodePixelHeight = 32;
+            image.StreamSource = ms;
+            image.EndInit();
+            var converted = new FormatConvertedBitmap(image, PixelFormats.Bgra32, null, 0);
+            var pixels = new byte[32 * 32 * 4];
+            converted.CopyPixels(pixels, 32 * 4, 0);
+            long r = 0, g = 0, b = 0, count = 0;
+            for (var i = 0; i < pixels.Length; i += 4)
+            {
+                var bb = pixels[i]; var gg = pixels[i + 1]; var rr = pixels[i + 2];
+                var max = Math.Max(rr, Math.Max(gg, bb));
+                var min = Math.Min(rr, Math.Min(gg, bb));
+                if (max - min < 30) continue; // 跳过灰白黑，取彩色像素
+                r += rr; g += gg; b += bb; count++;
+            }
+            if (count == 0) return;
+            var baseColor = Color.FromRgb((byte)(r / count), (byte)(g / count), (byte)(b / count));
+            // 岛背景：主色压暗做 tint
+            var dark = Color.FromRgb((byte)(baseColor.R * 0.45),
+                (byte)(baseColor.G * 0.45), (byte)(baseColor.B * 0.45));
+            Capsule.Background = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb(0x66, 255, 255, 255), 0),
+                    new(Color.FromArgb(0xCC, dark.R, dark.G, dark.B), 0.45),
+                    new(Color.FromArgb(0xE0, dark.R, dark.G, dark.B), 1),
+                }, new Point(0, 0), new Point(0, 1));
+            // 歌词：主色提亮保证可读
+            var bright = Color.FromRgb(
+                (byte)Math.Min(255, baseColor.R * 1.4 + 60),
+                (byte)Math.Min(255, baseColor.G * 1.4 + 60),
+                (byte)Math.Min(255, baseColor.B * 1.4 + 60));
+            LyricText.Foreground = new SolidColorBrush(bright);
+            CapsuleLyricText.Foreground = new SolidColorBrush(bright);
+        }
+        catch { }
     }
 
     private void LiquidGlass_Changed(object sender, RoutedEventArgs e)
@@ -468,6 +535,7 @@ public partial class MainWindow : Window
             image.Freeze();
             CoverImage.Source = image;
             CoverBackground.Source = image;
+            if (_settings.Settings.AlbumColor) ApplyAlbumColor(media.CoverBytes);
             UpdateCoverMode();
         }
         catch { }
