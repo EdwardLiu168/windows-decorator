@@ -148,6 +148,28 @@ public sealed class MediaService
     }
 
     [DllImport("user32.dll")]
+    private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    public void SendArrowSeek(bool forward, int steps)
+    {
+        try
+        {
+            var proc = System.Diagnostics.Process.GetProcessesByName("QQMusic")
+                .FirstOrDefault(p => p.MainWindowHandle != IntPtr.Zero)
+                ?? System.Diagnostics.Process.GetProcessesByName("cloudmusic")
+                    .FirstOrDefault(p => p.MainWindowHandle != IntPtr.Zero);
+            if (proc is null) return;
+            var vk = forward ? 0x27 : 0x25; // VK_RIGHT / VK_LEFT
+            for (var i = 0; i < steps; i++)
+            {
+                PostMessage(proc.MainWindowHandle, 0x0100, vk, IntPtr.Zero);
+                PostMessage(proc.MainWindowHandle, 0x0101, vk, IntPtr.Zero);
+            }
+        }
+        catch { }
+    }
+
+    [DllImport("user32.dll")]
     private static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
 
     private static void SendMediaKey(byte vk)
