@@ -173,8 +173,8 @@ public partial class MainWindow : Window
         };
         lyricTimer.Start();
 
-        var modeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
-        modeTimer.Tick += (_, _) => CheckDisplayMode();
+        var modeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        modeTimer.Tick += (_, _) => { CheckDisplayMode(); CheckHoverSummon(); };
         modeTimer.Start();
 
 
@@ -499,9 +499,6 @@ public partial class MainWindow : Window
             var liked = _settings.Settings.LikedSongs.Contains(_media.Title + "|" + _media.Artist);
             LikeIcon.Fill = Brush(liked ? "#FB7185" : "Transparent");
             LikeIcon.Stroke = Brush(liked ? "#FB7185" : "#FFFFFF");
-            DebugText.Text =
-                $"歌词源 {_lyricService.LastSource} · {_lyricService.LastLineCount} 行 · " +
-                $"本地进度 {_media.Position:mm\\:ss} / {_media.Duration:mm\\:ss}";
             LyricToggleButton.Foreground = Brush(
                 _settings.Settings.LyricOnIsland ? "#4ADE80" : "#FFFFFF");
         }
@@ -717,6 +714,55 @@ public partial class MainWindow : Window
         }
     }
 
+    private readonly Dictionary<string, Queue<double>> _history = new();
+    private void PushHistory(string key, double value)
+    {
+        if (!_history.TryGetValue(key, out var q)) _history[key] = q = new Queue<double>();
+        q.Enqueue(value);
+        while (q.Count > 40) q.Dequeue();
+    }
+
+    private UIElement UsageCard(string name, string value, string colorHex, string key)
+    {
+        var card = new Border
+        {
+            Background = Brush("#1AFFFFFF"), CornerRadius = new CornerRadius(12),
+            Width = 96, Margin = new Thickness(0, 0, 6, 0), Padding = new Thickness(10, 8, 10, 6),
+        };
+        var stack = new StackPanel();
+        var head = new Grid();
+        head.ColumnDefinitions.Add(new ColumnDefinition());
+        head.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        head.Children.Add(Cell(name, "#CCFFFFFF", 12, 0));
+        head.Children.Add(Cell(value, "White", 13, 1));
+        stack.Children.Add(head);
+        var canvas = new Canvas { Height = 34, Margin = new Thickness(0, 6, 0, 0) };
+        if (_history.TryGetValue(key, out var q) && q.Count > 1)
+        {
+            var values = q.ToArray();
+            var max = Math.Max(1, values.Max());
+            var points = new PointCollection();
+            for (var i = 0; i < values.Length; i++)
+                points.Add(new Point(i * 76.0 / 39, 32 - values[i] / max * 30));
+            canvas.Children.Add(new Polyline
+            {
+                Points = points, Stroke = Brush(colorHex), StrokeThickness = 2,
+                StrokeLineJoin = PenLineJoin.Round,
+            });
+            var area = new PointCollection(points)
+            {
+                new Point(points[^1].X, 34), new Point(0, 34),
+            };
+            canvas.Children.Insert(0, new Polygon
+            {
+                Points = area, Fill = Brush(colorHex), Opacity = 0.18,
+            });
+        }
+        stack.Children.Add(canvas);
+        card.Child = stack;
+        return card;
+    }
+
     private void RefreshResourcePage()
     {
         var cpu = _systemMonitor.GetCpuPercent();
@@ -724,14 +770,13 @@ public partial class MainWindow : Window
         var gpu = _processService.GetGpuPercent();
         var (diskUsed, diskTotal, diskPercent) = _processService.GetStorage();
 
+        PushHistory("cpu", cpu); PushHistory("ram", memPercent);
+        PushHistory("gpu", Math.Max(0, gpu)); PushHistory("disk", diskPercent);
         UsageBarsPanel.Children.Clear();
-        UsageBarsPanel.Children.Add(UsageDonut("CPU", cpu, $"{cpu:0}%", "#38BDF8"));
-        UsageBarsPanel.Children.Add(UsageDonut("GPU", Math.Max(0, gpu),
-            gpu < 0 ? "—" : $"{gpu:0}%", "#A78BFA"));
-        UsageBarsPanel.Children.Add(UsageDonut("内存", memPercent,
-            $"{memPercent:0}%", "#4ADE80"));
-        UsageBarsPanel.Children.Add(UsageDonut("存储", diskPercent,
-            $"{diskPercent:0}%", "#FFC53D"));
+        UsageBarsPanel.Children.Add(UsageCard("CPU", $"{cpu:0}%", "#38BDF8", "cpu"));
+        UsageBarsPanel.Children.Add(UsageCard("RAM", $"{memPercent:0}%", "#A78BFA", "ram"));
+        UsageBarsPanel.Children.Add(UsageCard("GPU", gpu < 0 ? "—" : $"{gpu:0}%", "#4ADE80", "gpu"));
+        UsageBarsPanel.Children.Add(UsageCard("存储", $"{diskPercent:0}%", "#FBBF24", "disk"));
 
         TopProcessesPanel.Children.Clear();
         foreach (var p in _processService.TopByMemory())
@@ -746,7 +791,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private static UIElement UsageDonut(string name, double percent, string value, string colorHex)
     {
         const double size = 92, stroke = 9;
         var radius = (size - stroke) / 2;
@@ -1015,6 +1059,25 @@ public partial class MainWindow : Window
     [StructLayout(LayoutKind.Sequential)]
     private struct RectStruct { public int Left, Top, Right, Bottom; }
 
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RectStruct { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
+    private struct MonitorInfo
+    {
+        public int Size;
+        public RectStruct Monitor;
+        public RectStruct Work;
+        public uint Flags;
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out CursorPoint point);
+    private struct CursorPoint { public int X; public int Y; }
+
     private void CheckDisplayMode()
     {
         try
@@ -1027,6 +1090,19 @@ public partial class MainWindow : Window
             var screenW = SystemParameters.PrimaryScreenWidth * dpi.DpiScaleX;
             var screenH = SystemParameters.PrimaryScreenHeight * dpi.DpiScaleY;
             var workH = SystemParameters.WorkArea.Height * dpi.DpiScaleY;
+            var monLeft = 0; var monTop = 0;
+            if (fg != IntPtr.Zero)
+            {
+                var monitor = MonitorFromWindow(fg, 2);
+                var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
+                if (monitor != IntPtr.Zero && GetMonitorInfo(monitor, ref info))
+                {
+                    monLeft = info.Monitor.Left; monTop = info.Monitor.Top;
+                    screenW = info.Monitor.Right - info.Monitor.Left;
+                    screenH = info.Monitor.Bottom - info.Monitor.Top;
+                    workH = info.Work.Bottom - info.Work.Top;
+                }
+            }
 
             var mode = 0;
             if (fg != IntPtr.Zero && cls is not ("Progman" or "WorkerW" or "Shell_TrayWnd") &&
@@ -1034,9 +1110,9 @@ public partial class MainWindow : Window
             {
                 var w = rect.Right - rect.Left;
                 var h = rect.Bottom - rect.Top;
-                var coversScreen = rect.Left <= 2 && rect.Top <= 2 &&
+                var coversScreen = rect.Left <= monLeft + 2 && rect.Top <= monTop + 2 &&
                                    w >= screenW - 4 && h >= screenH - 4;
-                var coversWorkArea = rect.Left <= 2 && rect.Top <= 2 &&
+                var coversWorkArea = rect.Left <= monLeft + 2 && rect.Top <= monTop + 2 &&
                                      w >= screenW - 4 && h >= workH - 4;
                 if (coversScreen && h > workH + 4) mode = 2;       // 真全屏：隐藏
                 else if (coversWorkArea) mode = 1;                  // 最大化：紧凑时间条
@@ -1247,6 +1323,50 @@ public partial class MainWindow : Window
         ProgressFill.Width = ProgressTrack.ActualWidth * ratio;
         PositionText.Text = TimeSpan.FromSeconds(
             _media.Duration.TotalSeconds * ratio).ToString(@"mm\:ss");
+    }
+
+    private bool _islandHidden;
+    private DateTime _hoverStart = DateTime.MaxValue;
+    private bool _hoverSummoned;
+
+    private void HideIsland_Click(object sender, RoutedEventArgs e)
+    {
+        _islandHidden = true;
+        _expanded = false;
+        AnimateTo(Capsule.Width, Capsule.Height, Capsule.CornerRadius.TopLeft,
+            Capsule.Margin.Top, 0);
+        Capsule.IsHitTestVisible = false;
+    }
+
+    private void CheckHoverSummon()
+    {
+        if (!_islandHidden) return;
+        GetCursorPos(out var cursor);
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var centerX = SystemParameters.PrimaryScreenWidth * dpi.DpiScaleX / 2;
+        var inZone = Math.Abs(cursor.X - centerX) < 170 * dpi.DpiScaleX &&
+                     cursor.Y < 70 * dpi.DpiScaleY;
+        if (inZone && !_hoverSummoned)
+        {
+            if (_hoverStart == DateTime.MaxValue) _hoverStart = DateTime.Now;
+            else if (DateTime.Now - _hoverStart >= TimeSpan.FromSeconds(2.5))
+            {
+                _hoverSummoned = true;
+                Capsule.IsHitTestVisible = true;
+                UpdateCapsuleLayout(animate: true);
+            }
+        }
+        else if (!inZone)
+        {
+            _hoverStart = DateTime.MaxValue;
+            if (_hoverSummoned && !_expanded)
+            {
+                _hoverSummoned = false;
+                Capsule.IsHitTestVisible = false;
+                AnimateTo(Capsule.Width, Capsule.Height, Capsule.CornerRadius.TopLeft,
+                    Capsule.Margin.Top, 0);
+            }
+        }
     }
 
     private void Exit_Click(object sender, RoutedEventArgs e) => Application.Current.Shutdown();

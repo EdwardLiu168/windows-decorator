@@ -8,23 +8,45 @@ public sealed record DayForecast(string Day, string Icon, string IconColor, stri
     double MinC, double MaxC);
 
 public sealed record WeatherInfo(
-    string City, double TempC, string Description, double FeelsLikeC,
+    string _city, double TempC, string Description, double FeelsLikeC,
     string Icon, string IconColor, int Humidity, double WindKmh, string WindDirection,
     List<HourForecast> Hourly, List<DayForecast> Daily);
 
 public sealed class WeatherService
 {
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(10) };
-    private const string City = "武汉";
-    private const double Lat = 30.5928;
-    private const double Lon = 114.3055;
+    private string _city = "武汉";
+    private double _lat = 30.5928;
+    private double _lon = 114.3055;
+    private bool _located;
+
+    private async Task LocateAsync()
+    {
+        if (_located) return;
+        _located = true;
+        try
+        {
+            var json = await Http.GetStringAsync(
+                "http://ip-api.com/json/?lang=zh-CN&fields=status,city,lat,lon");
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.GetProperty("status").GetString() == "success")
+            {
+                _city = root.GetProperty("city").GetString() ?? _city;
+                _lat = root.GetProperty("lat").GetDouble();
+                _lon = root.GetProperty("lon").GetDouble();
+            }
+        }
+        catch { }
+    }
 
     public async Task<WeatherInfo?> GetAsync()
     {
         try
         {
+            await LocateAsync();
             var url = "https://api.open-meteo.com/v1/forecast" +
-                      $"?latitude={Lat}&longitude={Lon}" +
+                      $"?latitude={_lat}&longitude={_lon}" +
                       "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m" +
                       "&hourly=temperature_2m,weather_code" +
                       "&daily=weather_code,temperature_2m_max,temperature_2m_min" +
@@ -65,7 +87,7 @@ public sealed class WeatherService
             }
 
             return new WeatherInfo(
-                City,
+                _city,
                 current.GetProperty("temperature_2m").GetDouble(),
                 Describe(code),
                 current.GetProperty("apparent_temperature").GetDouble(),

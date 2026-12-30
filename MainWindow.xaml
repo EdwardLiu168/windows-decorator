@@ -169,7 +169,10 @@
                 </LinearGradientBrush>
             </Border.BorderBrush>
             <Border.ContextMenu>
-                <ContextMenu><MenuItem Header="退出 Windows Decorator" Click="Exit_Click"/></ContextMenu>
+                <ContextMenu>
+                    <MenuItem Header="隐藏灵动岛" Click="HideIsland_Click"/>
+                    <MenuItem Header="退出 Windows Decorator" Click="Exit_Click"/>
+                </ContextMenu>
             </Border.ContextMenu>
             <Grid>
                 <Border CornerRadius="23" IsHitTestVisible="False">
@@ -318,7 +321,6 @@
                                         Style="{StaticResource SmallToggle}" ToolTip="循环模式"
                                         Margin="8,0,0,0" Click="Repeat_Click"/>
                             </StackPanel>
-                            <TextBlock x:Name="DebugText" Text="" Foreground="#55FFFFFF"
                                        FontSize="10" HorizontalAlignment="Center" Margin="0,4,0,0"/>
                             <TextBlock x:Name="MediaAppText" Text="" Foreground="#66FFFFFF"
                                        FontSize="11" HorizontalAlignment="Center" Margin="0,8,0,0"/>
