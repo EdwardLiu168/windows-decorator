@@ -713,6 +713,52 @@ public partial class MainWindow : Window
         }
     }
 
+    private static UIElement UsageDonut(string name, double percent, string value, string colorHex)
+    {
+        const double size = 92, stroke = 9;
+        var radius = (size - stroke) / 2;
+        var canvas = new Canvas { Width = size, Height = size, Margin = new Thickness(8, 0, 8, 0) };
+        canvas.Children.Add(new Ellipse
+        {
+            Width = size - stroke, Height = size - stroke,
+            Stroke = Brush("#26FFFFFF"), StrokeThickness = stroke,
+            Margin = new Thickness(stroke / 2),
+        });
+        var fraction = Math.Clamp(percent / 100.0, 0, 1);
+        if (fraction > 0.001)
+        {
+            var angle = fraction * 360;
+            var start = new Point(size / 2, stroke / 2);
+            var rad = (angle - 90) * Math.PI / 180;
+            var end = new Point(size / 2 + radius * Math.Cos(rad),
+                size / 2 + radius * Math.Sin(rad));
+            var figure = new PathFigure { StartPoint = start, IsClosed = false };
+            figure.Segments.Add(new ArcSegment(end, new Size(radius, radius), 0,
+                angle > 180, SweepDirection.Clockwise, true));
+            var geometry = new PathGeometry();
+            geometry.Figures.Add(figure);
+            canvas.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = geometry, Stroke = Brush(colorHex), StrokeThickness = stroke,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            });
+        }
+        var label = new StackPanel { Width = size, Height = size };
+        label.Children.Add(new TextBlock
+        {
+            Text = name, Foreground = Brush("#99FFFFFF"), FontSize = 11,
+            HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 24, 0, 0),
+        });
+        label.Children.Add(new TextBlock
+        {
+            Text = value, Foreground = Brushes.White, FontSize = 17,
+            FontWeight = FontWeights.SemiBold,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        });
+        canvas.Children.Add(label);
+        return canvas;
+    }
+
     private static Grid UsageBar(string label, double percent, string value, string color)
     {
         var grid = new Grid { Margin = new Thickness(0, 5, 0, 5) };
