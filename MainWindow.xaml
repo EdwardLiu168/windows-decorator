@@ -360,6 +360,10 @@
                                         Margin="0,6,0,0" ValueChanged="OpacitySlider_Changed"
                                        />
 
+                                <TextBlock Text="通用" Style="{StaticResource Label}" Margin="0,20,0,8"/>
+                                <CheckBox x:Name="AutoStartCheck" Content="开机自动启动"
+                                          Foreground="White"
+                                          Checked="AutoStart_Changed" Unchecked="AutoStart_Changed"/>
                                 <TextBlock Text="AI 账户" Style="{StaticResource Label}" Margin="0,20,0,8"/>
                                 <TextBlock Text="DeepSeek API Key 在「DeepSeek」页面里配置，密文保存在本地。"
                                            Style="{StaticResource Label}" TextWrapping="Wrap"/>
