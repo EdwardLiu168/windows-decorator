@@ -14,6 +14,8 @@ public sealed class LyricService
     private string _cacheKey = "";
     private List<(TimeSpan Time, string Text)> _lines = new();
     private bool _fetching;
+    public int LastLineCount { get; private set; }
+    public string LastSource { get; private set; } = "无";
 
     public async Task<string?> GetCurrentLineAsync(string title, string artist, TimeSpan position)
     {
@@ -23,10 +25,20 @@ public sealed class LyricService
             _fetching = true;
             try
             {
-                var lrc = await FetchFromQqAsync(title, artist)
-                          ?? await FetchFromLrcLibAsync(title, artist)
-                          ?? await FetchFromNetEaseAsync(title, artist);
+                var lrc = await FetchFromQqAsync(title, artist);
+                LastSource = lrc is null ? "无" : "QQ音乐";
+                if (lrc is null)
+                {
+                    lrc = await FetchFromLrcLibAsync(title, artist);
+                    if (lrc is not null) LastSource = "LRCLIB";
+                }
+                if (lrc is null)
+                {
+                    lrc = await FetchFromNetEaseAsync(title, artist);
+                    if (lrc is not null) LastSource = "网易云";
+                }
                 _lines = lrc is null ? new() : ParseLrc(lrc);
+                LastLineCount = _lines.Count;
                 _cacheKey = key;
             }
             catch { _lines = new(); _cacheKey = key; }
