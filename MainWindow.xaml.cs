@@ -71,6 +71,10 @@ public partial class MainWindow : Window
         DeepSeekCardIcon.Source = IconFromBase64(IconAssets.Deepseek);
         DeepSeekPageIcon.Source = IconFromBase64(IconAssets.Deepseek);
         ApplySettingsToUi();
+        // RGB 滑杆事件在界面完全加载后才挂，避免初始化时触发崩溃；初始黑色
+        RedSlider.ValueChanged += RgbSlider_Changed;
+        GreenSlider.ValueChanged += RgbSlider_Changed;
+        BlueSlider.ValueChanged += RgbSlider_Changed;
         _systemMonitor.GetCpuPercent();
 
         var pulse = new DoubleAnimation(0.45, 1.0, TimeSpan.FromMilliseconds(650))
