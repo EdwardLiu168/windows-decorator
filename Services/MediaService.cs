@@ -1,27 +1,29 @@
+using System.Runtime.InteropServices;
+using Windows.Media;
 using Windows.Media.Control;
+using Windows.Storage.Streams;
 
 namespace WindowsDecorator.Services;
 
 public sealed record MediaInfo(
-    string Title,
-    string Artist,
-    string AppName,
-    bool IsPlaying,
-    TimeSpan Position,
-    TimeSpan Duration);
+    string Title, string Artist, bool IsPlaying, TimeSpan Position, string AppName,
+    byte[]? CoverBytes, bool? Shuffle, MediaPlaybackAutoRepeatMode? RepeatMode);
 
-/// <summary>
-/// 通过 Windows 系统媒体会话（SMTC）读取当前播放。
-/// QQ 音乐、网易云音乐、酷狗等国内平台只要向系统上报媒体会话，就能被读到。
-/// </summary>
 public sealed class MediaService
 {
-    private GlobalSystemMediaTransportControlsSessionManager? _manager;
+    private GlobalSystemMediaTransportControlsSession? _session;
+    private string _coverKey = "";
+    private byte[]? _coverBytes;
 
     private async Task<GlobalSystemMediaTransportControlsSession?> GetSessionAsync()
     {
-        _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
-        return _manager.GetCurrentSession();
+        try
+        {
+            var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            _session = manager.GetCurrentSession();
+            return _session;
+        }
+        catch { return null; }
     }
 
     public async Task<MediaInfo?> GetCurrentAsync()
@@ -30,75 +32,109 @@ public sealed class MediaService
         {
             var session = await GetSessionAsync();
             if (session is null) return null;
-
             var props = await session.TryGetMediaPropertiesAsync();
             var playback = session.GetPlaybackInfo();
             var timeline = session.GetTimelineProperties();
-
             var position = timeline.Position;
-            // SMTC 的 Position 是上次更新时刻的位置，需要按时间差外推
             if (playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                position += DateTimeOffset.Now - timeline.LastUpdatedTime;
+
+            var key = props.Title + "|" + props.Artist;
+            if (key != _coverKey)
             {
-                var elapsed = DateTimeOffset.Now - timeline.LastUpdatedTime;
-                if (elapsed > TimeSpan.Zero)
-                    position += elapsed;
+                _coverKey = key;
+                _coverBytes = await ReadCoverAsync(props.Thumbnail);
             }
 
             return new MediaInfo(
                 props.Title ?? "",
                 props.Artist ?? "",
-                FriendlyAppName(session.SourceAppUserModelId),
                 playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
                 position,
-                timeline.EndTime - timeline.StartTime);
+                FriendlyAppName(session.SourceAppUserModelId),
+                _coverBytes,
+                playback.IsShuffleActive,
+                playback.AutoRepeatMode);
         }
-        catch
-        {
-            return null;
-        }
+        catch { return null; }
     }
 
-    public async Task TogglePlayPauseAsync()
+    private static async Task<byte[]?> ReadCoverAsync(IRandomAccessStreamReference? thumb)
     {
+        if (thumb is null) return null;
         try
         {
-            var session = await GetSessionAsync();
-            if (session is not null)
-                await session.TryTogglePlayPauseAsync();
+            using var stream = await thumb.OpenReadAsync();
+            var reader = new DataReader(stream.GetInputStreamAt(0));
+            await reader.LoadAsync((uint)stream.Size);
+            var bytes = new byte[stream.Size];
+            reader.ReadBytes(bytes);
+            return bytes;
         }
-        catch { /* 忽略控制失败 */ }
-    }
-
-    public async Task NextAsync()
-    {
-        try
-        {
-            var session = await GetSessionAsync();
-            if (session is not null)
-                await session.TrySkipNextAsync();
-        }
-        catch { /* 忽略控制失败 */ }
-    }
-
-    public async Task PreviousAsync()
-    {
-        try
-        {
-            var session = await GetSessionAsync();
-            if (session is not null)
-                await session.TrySkipPreviousAsync();
-        }
-        catch { /* 忽略控制失败 */ }
+        catch { return null; }
     }
 
     private static string FriendlyAppName(string? appId)
     {
         if (string.IsNullOrEmpty(appId)) return "";
-        var lower = appId.ToLowerInvariant();
-        if (lower.Contains("qqmusic")) return "QQ音乐";
-        if (lower.Contains("cloudmusic") || lower.Contains("netease")) return "网易云音乐";
-        if (lower.Contains("kugou")) return "酷狗音乐";
-        if (lower.Contains("spotify")) return "Spotify";
+        var id = appId.ToLowerInvariant();
+        if (id.Contains("qqmusic")) return "QQ音乐";
+        if (id.Contains("cloudmusic") || id.Contains("netease")) return "网易云音乐";
+        if (id.Contains("kugou")) return "酷狗音乐";
+        if (id.Contains("spotify")) return "Spotify";
         return appId;
+    }
+
+    public async Task TogglePlayPauseAsync()
+    {
+        var s = await GetSessionAsync();
+        if (s is null || !await s.TryTogglePlayPauseAsync()) SendMediaKey(0xB3);
+    }
+
+    public async Task NextAsync()
+    {
+        var s = await GetSessionAsync();
+        if (s is null || !await s.TrySkipNextAsync()) SendMediaKey(0xB0);
+    }
+
+    public async Task PreviousAsync()
+    {
+        var s = await GetSessionAsync();
+        if (s is null || !await s.TrySkipPreviousAsync()) SendMediaKey(0xB1);
+    }
+
+    public async Task<bool> ToggleShuffleAsync(bool current)
+    {
+        try
+        {
+            var s = await GetSessionAsync();
+            return s is not null && await s.TryChangeShuffleActiveAsync(!current);
+        }
+        catch { return false; }
+    }
+
+    public async Task<bool> CycleRepeatAsync(MediaPlaybackAutoRepeatMode current)
+    {
+        try
+        {
+            var next = current switch
+            {
+                MediaPlaybackAutoRepeatMode.None => MediaPlaybackAutoRepeatMode.List,
+                MediaPlaybackAutoRepeatMode.List => MediaPlaybackAutoRepeatMode.Track,
+                _ => MediaPlaybackAutoRepeatMode.None,
+            };
+            var s = await GetSessionAsync();
+            return s is not null && await s.TryChangeAutoRepeatModeAsync(next);
+        }
+        catch { return false; }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
+
+    private static void SendMediaKey(byte vk)
+    {
+        keybd_event(vk, 0, 0, IntPtr.Zero);
+        keybd_event(vk, 0, 2, IntPtr.Zero);
     }
 }
