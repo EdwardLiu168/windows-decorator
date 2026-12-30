@@ -941,6 +941,13 @@ public partial class MainWindow : Window
                 return;
             node = VisualTreeHelper.GetParent(node);
         }
+        if (!_expanded)
+        {
+            // 点击展开即取消隐藏状态，避免之后鼠标移开又自动缩回
+            _islandHidden = false;
+            _hoverSummoned = false;
+            _hoverStart = DateTime.MaxValue;
+        }
         SetExpanded(!_expanded);
     }
 
