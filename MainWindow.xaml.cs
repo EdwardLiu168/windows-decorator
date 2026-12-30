@@ -379,13 +379,13 @@ public partial class MainWindow : Window
             var dark = Color.FromRgb((byte)(baseColor.R * 0.45),
                 (byte)(baseColor.G * 0.45), (byte)(baseColor.B * 0.45));
             Capsule.Background = !_settings.Settings.LiquidGlass
-                ? new SolidColorBrush(Color.FromArgb(0xF2, dark.R, dark.G, dark.B))
+                ? new SolidColorBrush(Color.FromArgb((byte)(255 * _settings.Settings.IslandOpacity), dark.R, dark.G, dark.B))
                 : new LinearGradientBrush(
                     new GradientStopCollection
                     {
                         new(Color.FromArgb(0x66, 255, 255, 255), 0),
-                        new(Color.FromArgb(0xCC, dark.R, dark.G, dark.B), 0.45),
-                        new(Color.FromArgb(0xE0, dark.R, dark.G, dark.B), 1),
+                        new(Color.FromArgb((byte)(0xCC * _settings.Settings.IslandOpacity), dark.R, dark.G, dark.B), 0.45),
+                        new(Color.FromArgb((byte)(0xE0 * _settings.Settings.IslandOpacity), dark.R, dark.G, dark.B), 1),
                     }, new Point(0, 0), new Point(0, 1));
             // 歌词：主色提亮保证可读
             var bright = Color.FromRgb(
@@ -430,7 +430,10 @@ public partial class MainWindow : Window
     {
         if (!IsLoaded) return;
         _settings.Settings.IslandOpacity = e.NewValue;
-        ApplyIslandColor(_settings.Settings.IslandColor, e.NewValue);
+        if (_settings.Settings.AlbumColor && _media?.CoverBytes is not null)
+            ApplyAlbumColor(_media.CoverBytes);
+        else
+            ApplyIslandColor(_settings.Settings.IslandColor, e.NewValue);
         _settings.Save();
     }
 
