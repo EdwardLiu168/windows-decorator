@@ -102,7 +102,7 @@ public partial class MainWindow : Window
     {
         Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
         Top = 0;
-        EnableAcrylicBlur();
+        // 亚克力模糊按整个窗口矩形生效，会糊掉胶囊周围一大片，已禁用
         InstallMouseHook();
         DeepSeekCardIcon.Source = IconFromBase64(IconAssets.Deepseek);
         DeepSeekPageIcon.Source = IconFromBase64(IconAssets.Deepseek);
@@ -190,9 +190,9 @@ public partial class MainWindow : Window
             Capsule.Background = new LinearGradientBrush(
                 new GradientStopCollection
                 {
-                    new(Color.FromArgb(0x59, 255, 255, 255), 0),
-                    new(Color.FromArgb((byte)(0x2E * opacity + 0x40), color.R, color.G, color.B), 0.45),
-                    new(Color.FromArgb((byte)(0x40 * opacity + 0x50), color.R, color.G, color.B), 1),
+                    new(Color.FromArgb(0x66, 255, 255, 255), 0),
+                    new(Color.FromArgb((byte)(0x80 * opacity + 0x40), color.R, color.G, color.B), 0.45),
+                    new(Color.FromArgb((byte)(0x90 * opacity + 0x50), color.R, color.G, color.B), 1),
                 }, new Point(0, 0), new Point(0, 1));
         }
         catch { }
