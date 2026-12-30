@@ -692,13 +692,13 @@ public partial class MainWindow : Window
         var (diskUsed, diskTotal, diskPercent) = _processService.GetStorage();
 
         UsageBarsPanel.Children.Clear();
-        UsageBarsPanel.Children.Add(UsageBar("CPU", cpu, $"{cpu:0}%", "#38BDF8"));
-        UsageBarsPanel.Children.Add(UsageBar("GPU", Math.Max(0, gpu),
-            gpu < 0 ? "暂不可用" : $"{gpu:0}%", "#A78BFA"));
-        UsageBarsPanel.Children.Add(UsageBar("内存", memPercent,
-            $"{usedGb:0.0}/{totalGb:0} GB · {memPercent:0}%", "#4ADE80"));
-        UsageBarsPanel.Children.Add(UsageBar("存储 C:", diskPercent,
-            $"{diskUsed:0}/{diskTotal:0} GB · {diskPercent:0}%", "#FFC53D"));
+        UsageBarsPanel.Children.Add(UsageDonut("CPU", cpu, $"{cpu:0}%", "#38BDF8"));
+        UsageBarsPanel.Children.Add(UsageDonut("GPU", Math.Max(0, gpu),
+            gpu < 0 ? "—" : $"{gpu:0}%", "#A78BFA"));
+        UsageBarsPanel.Children.Add(UsageDonut("内存", memPercent,
+            $"{memPercent:0}%", "#4ADE80"));
+        UsageBarsPanel.Children.Add(UsageDonut("存储", diskPercent,
+            $"{diskPercent:0}%", "#FFC53D"));
 
         TopProcessesPanel.Children.Clear();
         foreach (var p in _processService.TopByMemory())
