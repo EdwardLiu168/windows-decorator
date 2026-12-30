@@ -13,6 +13,7 @@ public sealed class AppSettings
     public double IslandOpacity { get; set; } = 0.95;
     public string? DeepSeekKeyProtected { get; set; }
     public List<BalanceSample> BalanceHistory { get; set; } = new();
+    public List<string> LikedSongs { get; set; } = new();
 }
 
 public sealed class BalanceSample
