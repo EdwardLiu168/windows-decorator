@@ -216,7 +216,11 @@ public partial class MainWindow : Window
         CpuText.Text = $"CPU {cpu:0}%";
         MemoryText.Text = $"内存 {usedGb:0.0}/{totalGb:0} GB ({memPercent:0}%)";
 
-        _media = await _mediaService.GetCurrentAsync();
+        var freshMedia = await _mediaService.GetCurrentAsync();
+        if (freshMedia is not null && !string.IsNullOrWhiteSpace(freshMedia.Title))
+            _media = freshMedia;
+        else if (_media is not null)
+            _media = _media with { IsPlaying = false }; // 暂停后保留歌曲信息，不消失
         if (_media is not null && !string.IsNullOrWhiteSpace(_media.Title))
         {
             _currentLyric = await _lyricService.GetCurrentLineAsync(
@@ -502,6 +506,17 @@ public partial class MainWindow : Window
         AiPage.Visibility = page == "ai" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = page == "settings" ? Visibility.Visible : Visibility.Collapsed;
         BackButton.Visibility = page == "main" ? Visibility.Collapsed : Visibility.Visible;
+        // 详情页：时间移到岛顶部正中央，避免和返回箭头重叠
+        if (page == "main")
+        {
+            Grid.SetColumn(ClockText, 1);
+            Grid.SetColumnSpan(ClockText, 1);
+        }
+        else
+        {
+            Grid.SetColumn(ClockText, 0);
+            Grid.SetColumnSpan(ClockText, 4);
+        }
         // 子页面时隐藏左上角天气，给返回箭头让位，避免重叠冲突
         WeatherIconText.Visibility = page == "main" && _displayMode == 0
             ? Visibility.Visible : Visibility.Collapsed;
@@ -600,7 +615,7 @@ public partial class MainWindow : Window
         ClockText.Margin = new Thickness(wantLyric ? 8 : 14, 0, wantLyric ? 12 : 14, 0);
 
         double w, h, r, top;
-        if (_displayMode == 1) { w = CompactWidth; h = CompactHeight; r = 0; top = 0; }
+        if (_displayMode == 1) { w = CompactWidth; h = CompactHeight; r = 15; top = 8; }
         else if (wantLyric) { w = LyricWidth; h = CollapsedHeight; r = 23; top = 12; }
         else { w = NormalWidth; h = CollapsedHeight; r = 23; top = 12; }
 
