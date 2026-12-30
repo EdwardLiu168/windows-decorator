@@ -48,6 +48,23 @@
             <Setter Property="Foreground" Value="White"/><Setter Property="FontSize" Value="14"/>
             <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,3,0,0"/>
         </Style>
+            <Style x:Key="PlainIconButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="22"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template"><Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Border Background="Transparent" Padding="10,6">
+                        <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter Property="Foreground" Value="#BFE3FF"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate></Setter.Value></Setter>
+        </Style>
     </Window.Resources>
 
     <Grid>
@@ -123,26 +140,57 @@
                                                TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                             </Grid>
-                            <StackPanel Orientation="Horizontal" Margin="0,14,0,0"
-                                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Grid Margin="6,16,6,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Button x:Name="LikeButton" Grid.Column="0" Content="&#xEB51;"
+                                        Style="{StaticResource PlainIconButton}" ToolTip="喜欢"
+                                        HorizontalAlignment="Center" Click="Like_Click"/>
+                                <Button Grid.Column="1" Content="&#xE892;"
+                                        Style="{StaticResource PlainIconButton}" FontSize="26"
+                                        HorizontalAlignment="Center" Click="Previous_Click"/>
+                                <Button x:Name="PlayPauseButton" Grid.Column="2" Content="&#xE768;"
+                                        Style="{StaticResource PlainIconButton}" FontSize="34"
+                                        HorizontalAlignment="Center" Click="PlayPause_Click"/>
+                                <Button Grid.Column="3" Content="&#xE893;"
+                                        Style="{StaticResource PlainIconButton}" FontSize="26"
+                                        HorizontalAlignment="Center" Click="Next_Click"/>
+                                <Button x:Name="LyricToggleButton" Grid.Column="4" Content="词"
+                                        Style="{StaticResource PlainIconButton}"
+                                        FontFamily="Microsoft YaHei UI" FontSize="20"
+                                        ToolTip="歌词显示到小岛" HorizontalAlignment="Center"
+                                        Click="LyricToggle_Click"/>
+                            </Grid>
+                            <Grid Margin="10,10,10,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="PositionText" Grid.Column="0" Text="00:00"
+                                           Foreground="#99FFFFFF" FontSize="11"
+                                           VerticalAlignment="Center"/>
+                                <Border x:Name="ProgressTrack" Grid.Column="1" Height="5"
+                                        CornerRadius="2.5" Background="#33FFFFFF" Margin="10,0"
+                                        VerticalAlignment="Center" Cursor="Hand"
+                                        MouseLeftButtonUp="ProgressTrack_Click">
+                                    <Border x:Name="ProgressFill" Height="5" CornerRadius="2.5"
+                                            Background="White" HorizontalAlignment="Left" Width="0"/>
+                                </Border>
+                                <TextBlock x:Name="DurationText" Grid.Column="2" Text="00:00"
+                                           Foreground="#99FFFFFF" FontSize="11"
+                                           VerticalAlignment="Center"/>
+                            </Grid>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center"
+                                        Margin="0,6,0,0">
                                 <Button x:Name="ShuffleButton" Content="&#xE8B1;"
                                         Style="{StaticResource SmallToggle}" ToolTip="随机播放"
-                                        Click="Shuffle_Click"
-                                       />
-                                <Button Content="&#xE892;" Style="{StaticResource CircleButton}"
-                                        Margin="10,0,0,0" Click="Previous_Click"
-                                       />
-                                <Button x:Name="PlayPauseButton" Content="&#xE768;"
-                                        Style="{StaticResource CircleButtonPrimary}" Margin="14,0"
-                                        Click="PlayPause_Click"
-                                       />
-                                <Button Content="&#xE893;" Style="{StaticResource CircleButton}"
-                                        Margin="0,0,10,0" Click="Next_Click"
-                                       />
+                                        Click="Shuffle_Click"/>
                                 <Button x:Name="RepeatButton" Content="&#xE8EE;"
                                         Style="{StaticResource SmallToggle}" ToolTip="循环模式"
-                                        Click="Repeat_Click"
-                                       />
+                                        Margin="8,0,0,0" Click="Repeat_Click"/>
                             </StackPanel>
                             <TextBlock x:Name="MediaAppText" Text="" Foreground="#66FFFFFF"
                                        FontSize="11" HorizontalAlignment="Center" Margin="0,8,0,0"/>
