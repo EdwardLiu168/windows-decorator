@@ -640,65 +640,6 @@ public partial class MainWindow : Window
             WeatherCapsuleText.Text = $"{_weather.TempC:0}°C {_weather.Description}";
             FillWeatherPage();
         }
-        await RefreshAiAsync();
-    }
-
-    private async Task RefreshAiAsync()
-    {
-        var key = _settings.GetDeepSeekKey();
-        if (key is null)
-        {
-            AiBigBalanceText.Text = "未配置";
-            AiConsumeText.Text = "在下方输入 API Key 后即可查看余额";
-            return;
-        }
-        var result = await _aiBalanceService.GetDeepSeekAsync(key);
-        if (result is null)
-        {
-            AiBigBalanceText.Text = "查询失败";
-            AiConsumeText.Text = "Key 可能无效或网络不通，检查后重试";
-            return;
-        }
-        var (balance, currency) = result.Value;
-        _settings.RecordBalance(balance);
-        var symbol = currency == "CNY" ? "¥" : currency + " ";
-        AiBigBalanceText.Text = $"{symbol}{balance:0.00}";
-        var history = _settings.Settings.BalanceHistory;
-        if (history.Count >= 2)
-        {
-            var consumed = history[0].Balance - balance;
-            AiConsumeText.Text = consumed > 0
-                ? $"自 {history[0].Time:MM-dd} 记录以来已消耗 {symbol}{consumed:0.00}"
-                : "余额暂无变化";
-        }
-        else
-        {
-            AiConsumeText.Text = "已记录当前余额，之后会在这里显示消耗走势";
-        }
-        FillBalanceChart();
-    }
-
-    private void FillBalanceChart()
-    {
-        BalanceChartPanel.Children.Clear();
-        var history = _settings.Settings.BalanceHistory.TakeLast(24).ToList();
-        if (history.Count == 0) return;
-        var max = history.Max(h => h.Balance);
-        var min = history.Min(h => h.Balance);
-        foreach (var sample in history)
-        {
-            var ratio = max > min ? (sample.Balance - min) / (max - min) : 1;
-            BalanceChartPanel.Children.Add(new Border
-            {
-                Width = 12,
-                Height = 10 + ratio * 50,
-                Margin = new Thickness(0, 0, 5, 0),
-                CornerRadius = new CornerRadius(3),
-                Background = Brush("#4D6BFE"),
-                VerticalAlignment = VerticalAlignment.Bottom,
-                ToolTip = $"{sample.Time:MM-dd HH:mm} ¥{sample.Balance:0.00}",
-            });
-        }
     }
 
     private void FillWeatherPage()
@@ -951,22 +892,9 @@ public partial class MainWindow : Window
     private void ResourceCard_Click(object sender, MouseButtonEventArgs e)
     { e.Handled = true; ShowPage("resource"); }
 
-    private void AiCard_Click(object sender, MouseButtonEventArgs e)
-    { e.Handled = true; ShowPage("ai"); _ = RefreshAiAsync(); }
-
     private void Settings_Click(object sender, RoutedEventArgs e) => ShowPage("settings");
 
     private void Back_Click(object sender, RoutedEventArgs e) => ShowPage("main");
-
-    private async void SaveAiKey_Click(object sender, RoutedEventArgs e)
-    {
-        var key = AiKeyBox.Password.Trim();
-        if (key.Length == 0) return;
-        _settings.SetDeepSeekKey(key);
-        AiKeyBox.Clear();
-        AiConsumeText.Text = "已保存，正在查询余额…";
-        await RefreshAiAsync();
-    }
 
     private void GetAiKey_Click(object sender, MouseButtonEventArgs e)
     {
