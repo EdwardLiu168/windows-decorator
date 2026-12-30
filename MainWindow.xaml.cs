@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -115,6 +116,11 @@ public partial class MainWindow : Window
             var img = Services.GlassBackdrop.Capture(
                 (int)origin.X - pad, (int)origin.Y - pad, w + pad * 2, h + pad * 2);
             if (img is not null) GlassBackdropImage.Source = img;
+            if (GlassBackdropImage.Effect is Services.LiquidGlassEffect glass)
+            {
+                glass.Size = new Point(Capsule.ActualWidth, Capsule.ActualHeight);
+                glass.Radius = Capsule.CornerRadius.TopLeft;
+            }
         }
         catch { }
     }
@@ -179,6 +185,14 @@ public partial class MainWindow : Window
         var glassTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
         glassTimer.Tick += (_, _) => RefreshGlassBackdrop();
         glassTimer.Start();
+        try
+        {
+            GlassBackdropImage.Effect = new Services.LiquidGlassEffect();
+        }
+        catch
+        {
+            GlassBackdropImage.Effect = new BlurEffect { Radius = 22 };
+        }
         RefreshGlassBackdrop();
 
         var resourceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
