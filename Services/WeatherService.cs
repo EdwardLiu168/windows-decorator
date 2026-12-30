@@ -8,7 +8,7 @@ public sealed record DayForecast(string Day, string Icon, string IconColor, stri
     double MinC, double MaxC);
 
 public sealed record WeatherInfo(
-    string _city, double TempC, string Description, double FeelsLikeC,
+    string City, double TempC, string Description, double FeelsLikeC,
     string Icon, string IconColor, int Humidity, double WindKmh, string WindDirection,
     List<HourForecast> Hourly, List<DayForecast> Daily);
 
