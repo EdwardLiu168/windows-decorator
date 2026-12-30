@@ -662,11 +662,16 @@ public partial class MainWindow : Window
         HourlyPanel.Children.Clear();
         foreach (var h in _weather.Hourly)
         {
-            var panel = new StackPanel { Width = 58, Margin = new Thickness(0, 0, 4, 0) };
+            var panel = new StackPanel { Width = 52 };
             panel.Children.Add(Centered(h.Time, "#99FFFFFF", 11));
             panel.Children.Add(Centered(h.Icon, h.IconColor, 20));
             panel.Children.Add(Centered($"{h.TempC:0}°", "White", 13));
-            HourlyPanel.Children.Add(panel);
+            HourlyPanel.Children.Add(new Border
+            {
+                Background = Brush("#1AFFFFFF"), CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(0, 8, 0, 8), Margin = new Thickness(0, 0, 6, 0),
+                Child = panel,
+            });
         }
 
         DailyPanel.Children.Clear();
@@ -680,7 +685,34 @@ public partial class MainWindow : Window
             grid.Children.Add(Cell(d.Day, "White", 13, 0));
             grid.Children.Add(Cell(d.Icon, d.IconColor, 16, 1));
             grid.Children.Add(Cell(d.Description, "#99FFFFFF", 12, 2));
-            grid.Children.Add(Cell($"{d.MinC:0}° ~ {d.MaxC:0}°", "White", 13, 3));
+            var range = new Grid { Width = 150, VerticalAlignment = VerticalAlignment.Center };
+            range.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
+            range.ColumnDefinitions.Add(new ColumnDefinition());
+            range.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
+            range.Children.Add(Cell($"{d.MinC:0}°", "#99FFFFFF", 12, 0));
+            var track = new Border
+            {
+                Height = 5, CornerRadius = new CornerRadius(2.5),
+                Background = Brush("#26FFFFFF"), VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0, 4, 0),
+            };
+            Grid.SetColumn(track, 1);
+            range.Children.Add(track);
+            var fill = new Border
+            {
+                Height = 5, CornerRadius = new CornerRadius(2.5),
+                Background = new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#38BDF8"),
+                    (Color)ColorConverter.ConvertFromString("#FBBF24"), 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(4, 0, 4, 0),
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+            };
+            Grid.SetColumn(fill, 1);
+            range.Children.Add(fill);
+            range.Children.Add(Cell($"{d.MaxC:0}°", "White", 12, 2));
+            Grid.SetColumn(range, 3);
+            grid.Children.Add(range);
             DailyPanel.Children.Add(grid);
         }
     }
@@ -728,20 +760,19 @@ public partial class MainWindow : Window
         var fraction = Math.Clamp(percent / 100.0, 0, 1);
         if (fraction > 0.001)
         {
-            var angle = fraction * 360;
-            var start = new Point(size / 2, stroke / 2);
-            var rad = (angle - 90) * Math.PI / 180;
-            var end = new Point(size / 2 + radius * Math.Cos(rad),
-                size / 2 + radius * Math.Sin(rad));
-            var figure = new PathFigure { StartPoint = start, IsClosed = false };
-            figure.Segments.Add(new ArcSegment(end, new Size(radius, radius), 0,
-                angle > 180, SweepDirection.Clockwise, true));
-            var geometry = new PathGeometry();
-            geometry.Figures.Add(figure);
-            canvas.Children.Add(new System.Windows.Shapes.Path
+            var points = new PointCollection();
+            var steps = Math.Max(2, (int)(fraction * 72));
+            for (var i = 0; i <= steps; i++)
             {
-                Data = geometry, Stroke = Brush(colorHex), StrokeThickness = stroke,
+                var rad = (-90 + fraction * 360 * i / steps) * Math.PI / 180;
+                points.Add(new Point(size / 2 + radius * Math.Cos(rad),
+                    size / 2 + radius * Math.Sin(rad)));
+            }
+            canvas.Children.Add(new Polyline
+            {
+                Points = points, Stroke = Brush(colorHex), StrokeThickness = stroke,
                 StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+                StrokeLineJoin = PenLineJoin.Round,
             });
         }
         var label = new StackPanel { Width = size, Height = size };
