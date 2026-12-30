@@ -98,6 +98,27 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    private void RefreshGlassBackdrop()
+    {
+        try
+        {
+            if (_displayMode == 2) return;
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var origin = Capsule.PointToScreen(new Point(0, 0));
+            var w = (int)(Capsule.ActualWidth * dpi.DpiScaleX);
+            var h = (int)(Capsule.ActualHeight * dpi.DpiScaleY);
+            // 多截一圈给模糊和放大留边
+            var pad = 30;
+            Capsule.Clip = new RectangleGeometry(
+                new Rect(0, 0, Capsule.ActualWidth, Capsule.ActualHeight),
+                Capsule.CornerRadius.TopLeft, Capsule.CornerRadius.TopLeft);
+            var img = Services.GlassBackdrop.Capture(
+                (int)origin.X - pad, (int)origin.Y - pad, w + pad * 2, h + pad * 2);
+            if (img is not null) GlassBackdropImage.Source = img;
+        }
+        catch { }
+    }
+
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
@@ -154,6 +175,11 @@ public partial class MainWindow : Window
         var modeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
         modeTimer.Tick += (_, _) => CheckDisplayMode();
         modeTimer.Start();
+
+        var glassTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+        glassTimer.Tick += (_, _) => RefreshGlassBackdrop();
+        glassTimer.Start();
+        RefreshGlassBackdrop();
 
         var resourceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         resourceTimer.Tick += (_, _) =>
