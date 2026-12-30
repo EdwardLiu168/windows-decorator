@@ -63,10 +63,46 @@ public partial class MainWindow : Window
         };
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int SetWindowCompositionAttribute(IntPtr hwnd, ref AccentPolicyData data);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct AccentPolicy
+    {
+        public int AccentState; public int AccentFlags;
+        public uint GradientColor; public int AnimationId;
+    }
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct AccentPolicyData
+    {
+        public int Attribute; public IntPtr Data; public int Size;
+    }
+
+    /// <summary>液态玻璃：DWM 亚克力模糊透出并放大感背景。</summary>
+    private void EnableAcrylicBlur()
+    {
+        try
+        {
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            var accent = new AccentPolicy
+            {
+                AccentState = 4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
+                GradientColor = 0x201A1A20, // ABGR，低 alpha 深色 tint
+            };
+            var size = System.Runtime.InteropServices.Marshal.SizeOf(accent);
+            var ptr = System.Runtime.InteropServices.Marshal.AllocHGlobal(size);
+            System.Runtime.InteropServices.Marshal.StructureToPtr(accent, ptr, false);
+            var data = new AccentPolicyData { Attribute = 19, Data = ptr, Size = size };
+            SetWindowCompositionAttribute(hwnd, ref data);
+            System.Runtime.InteropServices.Marshal.FreeHGlobal(ptr);
+        }
+        catch { }
+    }
+
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
         Top = 0;
+        EnableAcrylicBlur();
         InstallMouseHook();
         DeepSeekCardIcon.Source = IconFromBase64(IconAssets.Deepseek);
         DeepSeekPageIcon.Source = IconFromBase64(IconAssets.Deepseek);
@@ -151,7 +187,13 @@ public partial class MainWindow : Window
         {
             var color = (Color)ColorConverter.ConvertFromString(hex);
             color.A = (byte)(opacity * 255);
-            Capsule.Background = new SolidColorBrush(color);
+            Capsule.Background = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb(0x59, 255, 255, 255), 0),
+                    new(Color.FromArgb((byte)(0x2E * opacity + 0x40), color.R, color.G, color.B), 0.45),
+                    new(Color.FromArgb((byte)(0x40 * opacity + 0x50), color.R, color.G, color.B), 1),
+                }, new Point(0, 0), new Point(0, 1));
         }
         catch { }
     }
