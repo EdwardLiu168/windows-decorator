@@ -20,7 +20,14 @@ public sealed class MediaService
         try
         {
             var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
-            _session = manager.GetCurrentSession();
+            // 优先选音乐 App 的会话，避免暂停后当前会话被别的 App 抢走导致音乐消失
+            var sessions = manager.GetSessions();
+            _session = sessions.FirstOrDefault(s =>
+            {
+                var id = (s.SourceAppUserModelId ?? "").ToLowerInvariant();
+                return id.Contains("qqmusic") || id.Contains("cloudmusic") ||
+                       id.Contains("netease") || id.Contains("kugou");
+            }) ?? manager.GetCurrentSession();
             return _session;
         }
         catch { return null; }
