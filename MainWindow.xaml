@@ -118,7 +118,8 @@
     <Grid>
         <Border x:Name="Capsule" Width="300" Height="46"
                 HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,12,0,0"
-                CornerRadius="23" BorderThickness="1.2">
+                CornerRadius="23" BorderThickness="1.2"
+                MouseLeftButtonUp="Capsule_MouseLeftButtonUp" Cursor="Hand" ClipToBounds="True">
             <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                     <GradientStop Color="#59FFFFFF" Offset="0"/>
@@ -136,7 +137,6 @@
                     <GradientStop Color="#99FFFFFF" Offset="1"/>
                 </LinearGradientBrush>
             </Border.BorderBrush>
-                MouseLeftButtonUp="Capsule_MouseLeftButtonUp" Cursor="Hand" ClipToBounds="True">
             <Border.ContextMenu>
                 <ContextMenu><MenuItem Header="退出 Windows Decorator" Click="Exit_Click"/></ContextMenu>
             </Border.ContextMenu>
