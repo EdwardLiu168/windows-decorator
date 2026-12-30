@@ -244,7 +244,9 @@ public partial class MainWindow : Window
     private bool _rgbUpdating;
     private void RgbSlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
-        if (_rgbUpdating || RedSlider is null) return;
+        if (_rgbUpdating || RedSlider is null || GreenSlider is null ||
+            BlueSlider is null || ColorPreview is null || CustomColorBox is null ||
+            _settings is null) return;
         var color = Color.FromRgb((byte)RedSlider.Value, (byte)GreenSlider.Value,
             (byte)BlueSlider.Value);
         var hex = $"#{color.R:X2}{color.G:X2}{color.B:X2}";
