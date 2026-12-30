@@ -19,7 +19,7 @@ public partial class MainWindow : Window
     private const double LyricWidth = 470;
     private const double CollapsedHeight = 46;
     private const double ExpandedWidth = 560;
-    private const double MainHeight = 350;
+    private const double MainHeight = 400;
     private const double DetailHeight = 460;
     private const double CompactWidth = 110;
     private const double CompactHeight = 30;
@@ -39,6 +39,9 @@ public partial class MainWindow : Window
     private WeatherInfo? _weather;
     private int _displayMode; // 0 正常 1 紧凑(最大化) 2 隐藏(真全屏)
     private bool _lyricMode;
+    private string _clockSongKey = "";
+    private TimeSpan _clockBasePosition;
+    private DateTime _clockBaseTime = DateTime.Now;
 
     // 逐帧动画
     private bool _animating;
@@ -223,13 +226,28 @@ public partial class MainWindow : Window
             _media = _media with { IsPlaying = false }; // 暂停后保留歌曲信息，不消失
         if (_media is not null && !string.IsNullOrWhiteSpace(_media.Title))
         {
+            // 本地播放时钟：QQ音乐等 App 的时间线常常不实时更新，
+            // 用本地时钟推算进度，App 报告进度跳变时再校准，保证歌词逐行切换
+            var songKey = _media.Title + "|" + _media.Artist;
+            var estimated = _clockBasePosition + (DateTime.Now - _clockBaseTime);
+            if (songKey != _clockSongKey || !_media.IsPlaying ||
+                Math.Abs((_media.Position - estimated).TotalSeconds) > 3)
+            {
+                _clockSongKey = songKey;
+                _clockBasePosition = _media.Position;
+                _clockBaseTime = DateTime.Now;
+                estimated = _media.Position;
+            }
+            var displayPosition = _media.IsPlaying ? estimated : _media.Position;
+            _media = _media with { Position = displayPosition };
             _currentLyric = await _lyricService.GetCurrentLineAsync(
-                _media.Title, _media.Artist, _media.Position);
+                _media.Title, _media.Artist, displayPosition);
             SongTitleText.Text = _media.Title;
             SongArtistText.Text = _media.Artist;
             LyricText.Text = _currentLyric ?? "（暂无歌词）";
             MediaAppText.Text = _media.AppName;
-            PlayPauseButton.Content = _media.IsPlaying ? "" : "";
+            PauseIcon.Visibility = _media.IsPlaying ? Visibility.Visible : Visibility.Collapsed;
+            PlayIcon.Visibility = _media.IsPlaying ? Visibility.Collapsed : Visibility.Visible;
             ShuffleButton.Foreground = Brush(_media.Shuffle == true ? "#4ADE80" : "#99FFFFFF");
             RepeatButton.Foreground = Brush(
                 _media.RepeatMode is MediaPlaybackAutoRepeatMode.List
@@ -240,12 +258,12 @@ public partial class MainWindow : Window
             UpdateAppBadge(_media.AppName);
             PositionText.Text = _media.Position.ToString(@"mm\:ss");
             DurationText.Text = _media.Duration.ToString(@"mm\:ss");
-            if (_media.Duration.TotalSeconds > 0 && ProgressTrack.ActualWidth > 0)
+            if (!_draggingProgress && _media.Duration.TotalSeconds > 0 && ProgressTrack.ActualWidth > 0)
                 ProgressFill.Width = ProgressTrack.ActualWidth *
                     Math.Clamp(_media.Position.TotalSeconds / _media.Duration.TotalSeconds, 0, 1);
             var liked = _settings.Settings.LikedSongs.Contains(_media.Title + "|" + _media.Artist);
-            LikeButton.Content = liked ? "\uEB52" : "\uEB51";
-            LikeButton.Foreground = Brush(liked ? "#FB7185" : "#FFFFFF");
+            LikeIcon.Fill = Brush(liked ? "#FB7185" : "Transparent");
+            LikeIcon.Stroke = Brush(liked ? "#FB7185" : "#FFFFFF");
             LyricToggleButton.Foreground = Brush(
                 _settings.Settings.LyricOnIsland ? "#4ADE80" : "#FFFFFF");
         }
@@ -256,7 +274,8 @@ public partial class MainWindow : Window
             SongArtistText.Text = "在 QQ音乐 / 网易云 / 酷狗 播放歌曲后自动显示";
             LyricText.Text = "";
             MediaAppText.Text = "";
-            PlayPauseButton.Content = "";
+            PauseIcon.Visibility = Visibility.Collapsed;
+            PlayIcon.Visibility = Visibility.Visible;
             AppBadge.Visibility = Visibility.Collapsed;
         }
 
@@ -818,14 +837,44 @@ public partial class MainWindow : Window
         _ = RefreshFastAsync();
     }
 
-    private async void ProgressTrack_Click(object sender, MouseButtonEventArgs e)
+    private bool _draggingProgress;
+
+    private void ProgressTrack_Down(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
+        _draggingProgress = true;
+        ProgressTrack.CaptureMouse();
+        UpdateProgressDrag(e);
+    }
+
+    private void ProgressTrack_Move(object sender, MouseEventArgs e)
+    {
+        if (_draggingProgress) UpdateProgressDrag(e);
+    }
+
+    private async void ProgressTrack_Up(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if (!_draggingProgress) return;
+        _draggingProgress = false;
+        ProgressTrack.ReleaseMouseCapture();
         if (_media is null || _media.Duration.TotalSeconds <= 0) return;
         var ratio = Math.Clamp(e.GetPosition(ProgressTrack).X / ProgressTrack.ActualWidth, 0, 1);
-        await _mediaService.SeekAsync(TimeSpan.FromSeconds(_media.Duration.TotalSeconds * ratio));
+        var target = TimeSpan.FromSeconds(_media.Duration.TotalSeconds * ratio);
+        _clockBasePosition = target;
+        _clockBaseTime = DateTime.Now;
+        await _mediaService.SeekAsync(target);
         await Task.Delay(300);
         await RefreshFastAsync();
+    }
+
+    private void UpdateProgressDrag(MouseEventArgs e)
+    {
+        if (_media is null || ProgressTrack.ActualWidth <= 0) return;
+        var ratio = Math.Clamp(e.GetPosition(ProgressTrack).X / ProgressTrack.ActualWidth, 0, 1);
+        ProgressFill.Width = ProgressTrack.ActualWidth * ratio;
+        PositionText.Text = TimeSpan.FromSeconds(
+            _media.Duration.TotalSeconds * ratio).ToString(@"mm\:ss");
     }
 
     private void Exit_Click(object sender, RoutedEventArgs e) => Application.Current.Shutdown();
