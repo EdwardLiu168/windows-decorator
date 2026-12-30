@@ -126,7 +126,6 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(new Action(UpdateWindowRegion),
             System.Windows.Threading.DispatcherPriority.Loaded);
         InstallMouseHook();
-        DeepSeekCardIcon.Source = IconFromBase64(IconAssets.Deepseek);
         DeepSeekPageIcon.Source = IconFromBase64(IconAssets.Deepseek);
         ApplySettingsToUi();
         // RGB 滑杆事件在界面完全加载后才挂，避免初始化时触发崩溃；初始黑色
@@ -654,7 +653,6 @@ public partial class MainWindow : Window
         var key = _settings.GetDeepSeekKey();
         if (key is null)
         {
-            AiBalanceText.Text = "未配置";
             AiBigBalanceText.Text = "未配置";
             AiConsumeText.Text = "在下方输入 API Key 后即可查看余额";
             return;
@@ -662,7 +660,6 @@ public partial class MainWindow : Window
         var result = await _aiBalanceService.GetDeepSeekAsync(key);
         if (result is null)
         {
-            AiBalanceText.Text = "查询失败";
             AiBigBalanceText.Text = "查询失败";
             AiConsumeText.Text = "Key 可能无效或网络不通，检查后重试";
             return;
@@ -670,7 +667,6 @@ public partial class MainWindow : Window
         var (balance, currency) = result.Value;
         _settings.RecordBalance(balance);
         var symbol = currency == "CNY" ? "¥" : currency + " ";
-        AiBalanceText.Text = $"{symbol}{balance:0.00}";
         AiBigBalanceText.Text = $"{symbol}{balance:0.00}";
         var history = _settings.Settings.BalanceHistory;
         if (history.Count >= 2)
