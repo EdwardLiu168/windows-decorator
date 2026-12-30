@@ -153,9 +153,9 @@ public partial class MainWindow : Window
         var template = new ControlTemplate(typeof(Button));
         var ellipse = new FrameworkElementFactory(typeof(System.Windows.Shapes.Ellipse));
         ellipse.SetBinding(System.Windows.Shapes.Shape.FillProperty,
-            new System.Windows.Data.Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
+            new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
         ellipse.SetBinding(System.Windows.Shapes.Shape.StrokeProperty,
-            new System.Windows.Data.Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
+            new System.Windows.Data.Binding("BorderBrush") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
         ellipse.SetValue(System.Windows.Shapes.Shape.StrokeThicknessProperty, 1.0);
         template.VisualTree = ellipse;
         return template;
