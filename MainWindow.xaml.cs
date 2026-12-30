@@ -194,14 +194,14 @@ public partial class MainWindow : Window
             UIElement.PreviewMouseLeftButtonDownEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
                     PressScale(b, 0.97);
             }));
         EventManager.RegisterClassHandler(typeof(Border),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
             }));
 
         await RefreshFastAsync();
@@ -1254,14 +1254,14 @@ public partial class MainWindow : Window
             UIElement.PreviewMouseLeftButtonDownEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
                     PressScale(b, 0.97);
             }));
         EventManager.RegisterClassHandler(typeof(Border),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
             }));
 
         await RefreshFastAsync();
@@ -1281,14 +1281,14 @@ public partial class MainWindow : Window
             UIElement.PreviewMouseLeftButtonDownEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
                     PressScale(b, 0.97);
             }));
         EventManager.RegisterClassHandler(typeof(Border),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
             }));
 
         await RefreshFastAsync();
@@ -1308,14 +1308,14 @@ public partial class MainWindow : Window
             UIElement.PreviewMouseLeftButtonDownEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
                     PressScale(b, 0.97);
             }));
         EventManager.RegisterClassHandler(typeof(Border),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
             }));
 
         await RefreshFastAsync();
@@ -1336,14 +1336,14 @@ public partial class MainWindow : Window
             UIElement.PreviewMouseLeftButtonDownEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
                     PressScale(b, 0.97);
             }));
         EventManager.RegisterClassHandler(typeof(Border),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
             }));
 
         await RefreshFastAsync();
@@ -1364,14 +1364,14 @@ public partial class MainWindow : Window
             UIElement.PreviewMouseLeftButtonDownEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
                     PressScale(b, 0.97);
             }));
         EventManager.RegisterClassHandler(typeof(Border),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
             }));
 
         await RefreshFastAsync();
@@ -1444,14 +1444,14 @@ public partial class MainWindow : Window
             UIElement.PreviewMouseLeftButtonDownEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
                     PressScale(b, 0.97);
             }));
         EventManager.RegisterClassHandler(typeof(Border),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) =>
             {
-                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
             }));
 
         await RefreshFastAsync();
