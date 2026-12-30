@@ -2,162 +2,321 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Windows Decorator"
-        Width="600" Height="370"
-        WindowStyle="None"
-        AllowsTransparency="True"
-        Background="Transparent"
-        Topmost="True"
-        ShowInTaskbar="False"
-        ResizeMode="NoResize"
+        Width="640" Height="560"
+        WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+        Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
         FontFamily="Microsoft YaHei UI, Segoe UI">
     <Window.Resources>
-        <!-- 圆形播放按钮 -->
         <Style x:Key="CircleButton" TargetType="Button">
-            <Setter Property="Width" Value="44"/>
-            <Setter Property="Height" Value="44"/>
+            <Setter Property="Width" Value="40"/><Setter Property="Height" Value="40"/>
             <Setter Property="Background" Value="#2EFFFFFF"/>
             <Setter Property="Foreground" Value="White"/>
-            <Setter Property="FontSize" Value="15"/>
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="14"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Grid>
-                            <Ellipse x:Name="Circle" Fill="{TemplateBinding Background}"/>
-                            <ContentPresenter HorizontalAlignment="Center"
-                                              VerticalAlignment="Center"/>
-                        </Grid>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="Circle" Property="Fill" Value="#4DFFFFFF"/>
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="Circle" Property="Fill" Value="#66FFFFFF"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
+            <Setter Property="Template"><Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid><Ellipse x:Name="C" Fill="{TemplateBinding Background}"/>
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="C" Property="Fill" Value="#4DFFFFFF"/></Trigger>
+                        <Trigger Property="IsPressed" Value="True">
+                            <Setter TargetName="C" Property="Fill" Value="#66FFFFFF"/></Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate></Setter.Value></Setter>
         </Style>
         <Style x:Key="CircleButtonPrimary" TargetType="Button" BasedOn="{StaticResource CircleButton}">
-            <Setter Property="Width" Value="56"/>
-            <Setter Property="Height" Value="56"/>
-            <Setter Property="Background" Value="#3B82F6"/>
-            <Setter Property="FontSize" Value="18"/>
+            <Setter Property="Width" Value="52"/><Setter Property="Height" Value="52"/>
+            <Setter Property="Background" Value="#3B82F6"/><Setter Property="FontSize" Value="17"/>
+        </Style>
+        <Style x:Key="SmallToggle" TargetType="Button" BasedOn="{StaticResource CircleButton}">
+            <Setter Property="Width" Value="34"/><Setter Property="Height" Value="34"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#99FFFFFF"/><Setter Property="FontSize" Value="13"/>
+        </Style>
+        <Style x:Key="Card" TargetType="Border">
+            <Setter Property="Background" Value="#1AFFFFFF"/>
+            <Setter Property="CornerRadius" Value="16"/>
+            <Setter Property="Padding" Value="14,10"/>
+            <Setter Property="Cursor" Value="Hand"/>
+        </Style>
+        <Style x:Key="Label" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#99FFFFFF"/><Setter Property="FontSize" Value="11"/>
+        </Style>
+        <Style x:Key="Value" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="White"/><Setter Property="FontSize" Value="14"/>
+            <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,3,0,0"/>
         </Style>
     </Window.Resources>
 
     <Grid>
-        <Border x:Name="Capsule"
-                Width="340" Height="46"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Top"
-                Margin="0,12,0,0"
-                CornerRadius="23"
-                Background="#F21A1A20"
-                BorderBrush="#33FFFFFF"
-                BorderThickness="1"
-                MouseLeftButtonUp="Capsule_MouseLeftButtonUp"
-                Cursor="Hand"
-                ClipToBounds="True">
+        <Border x:Name="Capsule" Width="300" Height="46"
+                HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,12,0,0"
+                CornerRadius="23" Background="#F21A1A20"
+                BorderBrush="#33FFFFFF" BorderThickness="1"
+                MouseLeftButtonUp="Capsule_MouseLeftButtonUp" Cursor="Hand" ClipToBounds="True">
             <Border.ContextMenu>
-                <ContextMenu>
-                    <MenuItem Header="退出 Windows Decorator" Click="Exit_Click"/>
-                </ContextMenu>
+                <ContextMenu><MenuItem Header="退出 Windows Decorator" Click="Exit_Click"/></ContextMenu>
             </Border.ContextMenu>
+            <Grid>
+                <Image x:Name="CoverBackground" Stretch="UniformToFill" Opacity="0.16"
+                       Visibility="Collapsed"/>
+                <Grid Margin="18,10,18,12">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
 
-            <Grid Margin="18,10,18,12">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="*"/>
-                </Grid.RowDefinitions>
+                    <!-- 收起栏：左天气 / 中时间 / 歌词 / 右音符 -->
+                    <Grid Grid.Row="0" Height="24">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="WeatherIconText" Text="☀" FontSize="16"
+                                       Foreground="#FFC53D" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="WeatherCapsuleText" Text="--°C" Foreground="White"
+                                       FontSize="13" FontWeight="SemiBold" Margin="6,0,0,0"
+                                       VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <TextBlock x:Name="ClockText" Grid.Column="1" Text="--:--" Foreground="White"
+                                   FontSize="15" FontWeight="SemiBold" Margin="14,0"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="CapsuleLyricText" Grid.Column="2" Text=""
+                                   Foreground="#7DD3FC" FontSize="13" Visibility="Collapsed"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="MusicNoteText" Grid.Column="3" Text="♪" FontSize="17"
+                                   Foreground="#4ADE80" FontWeight="Bold"
+                                   HorizontalAlignment="Right" VerticalAlignment="Center"
+                                   Visibility="Collapsed"/>
+                    </Grid>
 
-                <!-- 收起状态：左天气 / 中时间 / 右音乐 -->
-                <Grid Grid.Row="0" Height="24">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock x:Name="WeatherIconText" Text="🌤️" FontSize="15"
-                                   VerticalAlignment="Center"/>
-                        <TextBlock x:Name="WeatherCapsuleText" Text="--°C" Foreground="White"
-                                   FontSize="13" FontWeight="SemiBold" Margin="6,0,0,0"
-                                   VerticalAlignment="Center"/>
-                    </StackPanel>
-                    <TextBlock x:Name="ClockText" Grid.Column="1" Text="--:--" Foreground="White"
-                               FontSize="15" FontWeight="SemiBold"
-                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                    <TextBlock x:Name="MusicNoteText" Grid.Column="2" Text="🎵" FontSize="14"
-                               HorizontalAlignment="Right" VerticalAlignment="Center"
-                               Visibility="Collapsed"/>
+                    <!-- 展开区 -->
+                    <Grid x:Name="ExpandedPanel" Grid.Row="1" Opacity="0" Visibility="Collapsed"
+                          Margin="4,14,4,0" RenderTransformOrigin="0.5,0">
+                        <Grid.RenderTransform>
+                            <ScaleTransform x:Name="ExpandedScale" ScaleX="0.96" ScaleY="0.96"/>
+                        </Grid.RenderTransform>
+
+                        <!-- 主页面 -->
+                        <StackPanel x:Name="MainPage">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid Grid.Column="0" Width="64" Height="64">
+                                    <Border CornerRadius="12" Background="#2EFFFFFF" ClipToBounds="True">
+                                        <Image x:Name="CoverImage" Stretch="UniformToFill"/>
+                                    </Border>
+                                    <Border x:Name="AppBadge" HorizontalAlignment="Right"
+                                            VerticalAlignment="Bottom" CornerRadius="7"
+                                            Background="#31C27C" Padding="4,1" Margin="0,0,-4,-4"
+                                            Visibility="Collapsed">
+                                        <TextBlock x:Name="AppBadgeText" Text="QQ" Foreground="White"
+                                                   FontSize="9" FontWeight="Bold"/>
+                                    </Border>
+                                </Grid>
+                                <StackPanel Grid.Column="1" Margin="14,2,0,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="SongTitleText" Text="暂无播放" Foreground="White"
+                                               FontSize="17" FontWeight="SemiBold"
+                                               TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="SongArtistText" Text="" Foreground="#99FFFFFF"
+                                               FontSize="12" Margin="0,3,0,0"
+                                               TextTrimming="CharacterEllipsis"/>
+                                    <TextBlock x:Name="LyricText" Text="" Foreground="#7DD3FC"
+                                               FontSize="14" Margin="0,8,0,0" MinHeight="20"
+                                               TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Grid>
+                            <StackPanel Orientation="Horizontal" Margin="0,14,0,0"
+                                        HorizontalAlignment="Center" VerticalAlignment="Center">
+                                <Button x:Name="ShuffleButton" Content="&#xE8B1;"
+                                        Style="{StaticResource SmallToggle}" ToolTip="随机播放"
+                                        Click="Shuffle_Click"
+                                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                <Button Content="&#xE892;" Style="{StaticResource CircleButton}"
+                                        Margin="10,0,0,0" Click="Previous_Click"
+                                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                <Button x:Name="PlayPauseButton" Content="&#xE768;"
+                                        Style="{StaticResource CircleButtonPrimary}" Margin="14,0"
+                                        Click="PlayPause_Click"
+                                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                <Button Content="&#xE893;" Style="{StaticResource CircleButton}"
+                                        Margin="0,0,10,0" Click="Next_Click"
+                                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                <Button x:Name="RepeatButton" Content="&#xE8EE;"
+                                        Style="{StaticResource SmallToggle}" ToolTip="循环模式"
+                                        Click="Repeat_Click"
+                                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                            </StackPanel>
+                            <TextBlock x:Name="MediaAppText" Text="" Foreground="#66FFFFFF"
+                                       FontSize="11" HorizontalAlignment="Center" Margin="0,8,0,0"/>
+                            <Grid Margin="0,14,0,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Column="0" Style="{StaticResource Card}" Margin="0,0,6,0"
+                                        MouseLeftButtonUp="WeatherCard_Click">
+                                    <StackPanel>
+                                        <TextBlock Text="天气 ›" Style="{StaticResource Label}"/>
+                                        <TextBlock x:Name="WeatherText" Text="加载中…" Style="{StaticResource Value}"/>
+                                        <TextBlock x:Name="WeatherSubText" Text="" Style="{StaticResource Label}"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="1" Style="{StaticResource Card}" Margin="3,0"
+                                        MouseLeftButtonUp="ResourceCard_Click">
+                                    <StackPanel>
+                                        <TextBlock Text="资源占用 ›" Style="{StaticResource Label}"/>
+                                        <TextBlock x:Name="CpuText" Text="CPU --%" Style="{StaticResource Value}"/>
+                                        <TextBlock x:Name="MemoryText" Text="内存 --" Style="{StaticResource Label}"/>
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Column="2" Style="{StaticResource Card}" Margin="6,0,0,0"
+                                        MouseLeftButtonUp="AiCard_Click">
+                                    <StackPanel>
+                                        <TextBlock Text="🐋 DeepSeek ›" Style="{StaticResource Label}"/>
+                                        <TextBlock x:Name="AiBalanceText" Text="未配置" Style="{StaticResource Value}"/>
+                                        <TextBlock Text="点击查看余额" Style="{StaticResource Label}"/>
+                                    </StackPanel>
+                                </Border>
+                            </Grid>
+                        </StackPanel>
+
+                        <!-- 天气详情页 -->
+                        <StackPanel x:Name="WeatherPage" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="WeatherBigIcon" Text="☀" FontSize="44"
+                                           Foreground="#FFC53D" VerticalAlignment="Center"/>
+                                <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock x:Name="WeatherBigText" Text="--°C" Foreground="White"
+                                               FontSize="30" FontWeight="SemiBold"/>
+                                    <TextBlock x:Name="WeatherDetailText" Text="" Style="{StaticResource Label}"
+                                               FontSize="12"/>
+                                </StackPanel>
+                            </StackPanel>
+                            <TextBlock Text="逐小时" Style="{StaticResource Label}" Margin="0,16,0,8"/>
+                            <StackPanel x:Name="HourlyPanel" Orientation="Horizontal"/>
+                            <TextBlock Text="未来几天" Style="{StaticResource Label}" Margin="0,16,0,6"/>
+                            <StackPanel x:Name="DailyPanel"/>
+                        </StackPanel>
+
+                        <!-- 资源详情页 -->
+                        <StackPanel x:Name="ResourcePage" Visibility="Collapsed">
+                            <TextBlock Text="资源占用" Foreground="White" FontSize="17"
+                                       FontWeight="SemiBold"/>
+                            <StackPanel x:Name="UsageBarsPanel" Margin="0,12,0,0"/>
+                            <TextBlock Text="内存占用最高的应用" Style="{StaticResource Label}"
+                                       Margin="0,16,0,8"/>
+                            <StackPanel x:Name="TopProcessesPanel"/>
+                        </StackPanel>
+
+                        <!-- AI 详情页 -->
+                        <StackPanel x:Name="AiPage" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Text="🐋" FontSize="30" VerticalAlignment="Center"/>
+                                <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
+                                    <TextBlock Text="DeepSeek" Foreground="White" FontSize="18"
+                                               FontWeight="SemiBold"/>
+                                    <TextBlock Text="API 账户余额" Style="{StaticResource Label}"/>
+                                </StackPanel>
+                            </StackPanel>
+                            <TextBlock x:Name="AiBigBalanceText" Text="未配置" Foreground="White"
+                                       FontSize="34" FontWeight="SemiBold" Margin="0,16,0,0"/>
+                            <TextBlock x:Name="AiConsumeText" Text="" Style="{StaticResource Label}"
+                                       FontSize="12" Margin="0,4,0,0"/>
+                            <TextBlock Text="余额走势（本地记录）" Style="{StaticResource Label}"
+                                       Margin="0,16,0,8"/>
+                            <StackPanel x:Name="BalanceChartPanel" Orientation="Horizontal"
+                                        VerticalAlignment="Bottom" Height="64"/>
+                            <StackPanel x:Name="AiKeyPanel" Margin="0,16,0,0">
+                                <TextBlock Text="输入 API Key（密文保存在本地，仅与你的 Windows 账户绑定）"
+                                           Style="{StaticResource Label}" TextWrapping="Wrap"/>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <PasswordBox x:Name="AiKeyBox" Grid.Column="0" Height="34"
+                                                 Background="#2EFFFFFF" Foreground="White"
+                                                 BorderThickness="0" Padding="10,6"
+                                                 PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                    <Button Grid.Column="1" Content="保存并查询" Margin="10,0,0,0"
+                                            Padding="16,6" Background="#3B82F6" Foreground="White"
+                                            BorderThickness="0" Cursor="Hand" Click="SaveAiKey_Click"
+                                            PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                </Grid>
+                                <TextBlock Text="还没有 Key？点这里去 DeepSeek 开放平台创建"
+                                           Foreground="#7DD3FC" FontSize="12" Margin="0,10,0,0"
+                                           Cursor="Hand" MouseLeftButtonUp="GetAiKey_Click"/>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- 设置页 -->
+                        <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed"
+                                      VerticalScrollBarVisibility="Hidden">
+                            <StackPanel>
+                                <TextBlock Text="设置" Foreground="White" FontSize="17"
+                                           FontWeight="SemiBold"/>
+                                <TextBlock Text="播放器" Style="{StaticResource Label}" Margin="0,16,0,8"/>
+                                <TextBlock Text="专辑封面显示方式" Foreground="White" FontSize="13"/>
+                                <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                                    <RadioButton x:Name="CoverSideRadio" Content="歌名左侧" Foreground="White"
+                                                 Margin="0,0,18,0" Checked="CoverMode_Checked"
+                                                 PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                    <RadioButton x:Name="CoverBgRadio" Content="播放器背景（淡化）"
+                                                 Foreground="White" Checked="CoverMode_Checked"
+                                                 PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                </StackPanel>
+                                <CheckBox x:Name="LyricOnIslandCheck" Content="把歌词显示到小岛上"
+                                          Foreground="White" Margin="0,12,0,0"
+                                          Checked="LyricOnIsland_Changed" Unchecked="LyricOnIsland_Changed"
+                                          PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+
+                                <TextBlock Text="外观" Style="{StaticResource Label}" Margin="0,20,0,8"/>
+                                <TextBlock Text="岛的颜色" Foreground="White" FontSize="13"/>
+                                <StackPanel x:Name="ColorPresetsPanel" Orientation="Horizontal"
+                                            Margin="0,8,0,0"/>
+                                <Grid Margin="0,10,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="CustomColorBox" Grid.Column="0" Height="32"
+                                             Text="#1A1A20" Background="#2EFFFFFF" Foreground="White"
+                                             BorderThickness="0" Padding="10,5"
+                                             PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                    <Button Grid.Column="1" Content="应用颜色" Margin="10,0,0,0"
+                                            Padding="14,5" Background="#3B82F6" Foreground="White"
+                                            BorderThickness="0" Cursor="Hand" Click="ApplyColor_Click"
+                                            PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                </Grid>
+                                <TextBlock Text="透明度" Foreground="White" FontSize="13" Margin="0,14,0,0"/>
+                                <Slider x:Name="OpacitySlider" Minimum="0.4" Maximum="1" Value="0.95"
+                                        Margin="0,6,0,0" ValueChanged="OpacitySlider_Changed"
+                                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+
+                                <TextBlock Text="AI 账户" Style="{StaticResource Label}" Margin="0,20,0,8"/>
+                                <TextBlock Text="DeepSeek API Key 在「DeepSeek」页面里配置，密文保存在本地。"
+                                           Style="{StaticResource Label}" TextWrapping="Wrap"/>
+
+                                <TextBlock Text="关于" Style="{StaticResource Label}" Margin="0,20,0,8"/>
+                                <TextBlock Text="Windows Decorator · 为大陆用户优化的灵动岛 + Dock（开发中）"
+                                           Style="{StaticResource Label}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
                 </Grid>
 
-                <!-- 展开状态：详细信息 -->
-                <StackPanel x:Name="ExpandedPanel" Grid.Row="1" Opacity="0" Visibility="Collapsed"
-                            Margin="6,16,6,0" RenderTransformOrigin="0.5,0">
-                    <StackPanel.RenderTransform>
-                        <ScaleTransform x:Name="ExpandedScale" ScaleX="0.94" ScaleY="0.94"/>
-                    </StackPanel.RenderTransform>
-                    <TextBlock x:Name="SongTitleText" Text="暂无播放" Foreground="White"
-                               FontSize="17" FontWeight="SemiBold"
-                               TextTrimming="CharacterEllipsis"/>
-                    <TextBlock x:Name="SongArtistText" Text="" Foreground="#99FFFFFF"
-                               FontSize="12" Margin="0,3,0,0"
-                               TextTrimming="CharacterEllipsis"/>
-                    <TextBlock x:Name="LyricText" Text="" Foreground="#7DD3FC"
-                               FontSize="15" Margin="0,10,0,0" MinHeight="22"
-                               TextTrimming="CharacterEllipsis"/>
-                    <StackPanel Orientation="Horizontal" Margin="0,12,0,0"
-                                HorizontalAlignment="Center">
-                        <Button Content="⏮" Style="{StaticResource CircleButton}"
-                                Click="Previous_Click"
-                                PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
-                        <Button x:Name="PlayPauseButton" Content="▶"
-                                Style="{StaticResource CircleButtonPrimary}"
-                                Margin="16,0"
-                                Click="PlayPause_Click"
-                                PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
-                        <Button Content="⏭" Style="{StaticResource CircleButton}"
-                                Click="Next_Click"
-                                PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
-                    </StackPanel>
-                    <TextBlock x:Name="MediaAppText" Text="" Foreground="#66FFFFFF"
-                               FontSize="11" HorizontalAlignment="Center" Margin="0,8,0,0"/>
-
-                    <Separator Margin="0,14,0,12" Background="#26FFFFFF"/>
-
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Grid.Column="0">
-                            <TextBlock Text="天气" Foreground="#66FFFFFF" FontSize="11"/>
-                            <TextBlock x:Name="WeatherText" Text="加载中…" Foreground="White"
-                                       FontSize="14" FontWeight="SemiBold" Margin="0,3,0,0"/>
-                            <TextBlock x:Name="WeatherSubText" Text="" Foreground="#99FFFFFF"
-                                       FontSize="11" Margin="0,2,0,0"/>
-                        </StackPanel>
-                        <StackPanel Grid.Column="1">
-                            <TextBlock Text="资源占用" Foreground="#66FFFFFF" FontSize="11"/>
-                            <TextBlock x:Name="CpuText" Text="CPU --%" Foreground="White"
-                                       FontSize="14" FontWeight="SemiBold" Margin="0,3,0,0"/>
-                            <TextBlock x:Name="MemoryText" Text="内存 --" Foreground="#99FFFFFF"
-                                       FontSize="11" Margin="0,2,0,0"/>
-                        </StackPanel>
-                        <StackPanel Grid.Column="2">
-                            <TextBlock Text="AI 余额" Foreground="#66FFFFFF" FontSize="11"/>
-                            <TextBlock x:Name="AiBalanceText" Text="DeepSeek 未配置" Foreground="White"
-                                       FontSize="14" FontWeight="SemiBold" Margin="0,3,0,0"
-                                       TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Text="Kimi / 智谱 即将支持" Foreground="#99FFFFFF"
-                                       FontSize="11" Margin="0,2,0,0"/>
-                        </StackPanel>
-                    </Grid>
-                </StackPanel>
+                <!-- 返回箭头（左上角） -->
+                <Button x:Name="BackButton" Content="&#xE72B;" Style="{StaticResource SmallToggle}"
+                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10,8,0,0"
+                        Visibility="Collapsed" Click="Back_Click"
+                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                <!-- 设置齿轮（展开时右下角） -->
+                <Button x:Name="SettingsButton" Content="&#xE713;" Style="{StaticResource SmallToggle}"
+                        HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,12,10"
+                        Visibility="Collapsed" Click="Settings_Click"
+                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
             </Grid>
         </Border>
     </Grid>
