@@ -18,6 +18,9 @@ public static class GlassBackdrop
     [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
     [DllImport("gdi32.dll")] private static extern bool BitBlt(IntPtr dst, int x, int y, int w, int h,
         IntPtr src, int sx, int sy, uint rop);
+    [DllImport("gdi32.dll")] private static extern bool StretchBlt(IntPtr dst, int x, int y, int w, int h,
+        IntPtr src, int sx, int sy, int sw, int sh, uint rop);
+    [DllImport("gdi32.dll")] private static extern int SetStretchBltMode(IntPtr dc, int mode);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
     [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr dc);
     [DllImport("gdi32.dll")] private static extern int GetDIBits(IntPtr dc, IntPtr bmp, uint start,
@@ -39,28 +42,31 @@ public static class GlassBackdrop
         if (width <= 0 || height <= 0) return null;
         var screenDc = GetDC(IntPtr.Zero);
         var memDc = CreateCompatibleDC(screenDc);
-        var bmp = CreateCompatibleBitmap(screenDc, width, height);
+        var halfW = Math.Max(1, width / 2);
+        var halfH = Math.Max(1, height / 2);
+        var bmp = CreateCompatibleBitmap(screenDc, halfW, halfH);
         var old = SelectObject(memDc, bmp);
         try
         {
             // SRCCOPY，不带 CAPTUREBLT：分层窗口（我们的岛）不入镜
-            if (!BitBlt(memDc, 0, 0, width, height, screenDc, x, y, 0x00CC0020))
+            SetStretchBltMode(memDc, 4); // HALFTONE
+            if (!StretchBlt(memDc, 0, 0, halfW, halfH, screenDc, x, y, width, height, 0x00CC0020))
                 return null;
             var info = new BitmapInfo
             {
                 Header = new BitmapInfoHeader
                 {
                     Size = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
-                    Width = width, Height = -height, // top-down
+                    Width = halfW, Height = -halfH, // top-down
                     Planes = 1, BitCount = 32, Compression = 0,
                 },
             };
-            var pixels = new byte[width * height * 4];
-            if (GetDIBits(memDc, bmp, 0, (uint)height, pixels, ref info, 0) == 0)
+            var pixels = new byte[halfW * halfH * 4];
+            if (GetDIBits(memDc, bmp, 0, (uint)halfH, pixels, ref info, 0) == 0)
                 return null;
             for (var i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
-            var image = BitmapSource.Create(width, height, 96, 96,
-                PixelFormats.Bgra32, null, pixels, width * 4);
+            var image = BitmapSource.Create(halfW, halfH, 96, 96,
+                PixelFormats.Bgra32, null, pixels, halfW * 4);
             image.Freeze();
             return image;
         }

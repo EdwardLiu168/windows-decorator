@@ -141,13 +141,6 @@
                 <ContextMenu><MenuItem Header="退出 Windows Decorator" Click="Exit_Click"/></ContextMenu>
             </Border.ContextMenu>
             <Grid>
-                <Image x:Name="GlassBackdropImage" Stretch="UniformToFill" Opacity="0.92"
-                       IsHitTestVisible="False" RenderTransformOrigin="0.5,0.5">
-
-                    <Image.RenderTransform>
-                        <ScaleTransform ScaleX="1.18" ScaleY="1.35"/>
-                    </Image.RenderTransform>
-                </Image>
                 <Border CornerRadius="23" IsHitTestVisible="False">
                     <Border.Background>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">

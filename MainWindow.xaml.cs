@@ -99,37 +99,42 @@ public partial class MainWindow : Window
         catch { }
     }
 
-    private void RefreshGlassBackdrop()
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int SetWindowRgn(IntPtr hwnd, IntPtr region, bool redraw);
+    [System.Runtime.InteropServices.DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRoundRectRgn(int left, int top, int right,
+        int bottom, int widthEllipse, int heightEllipse);
+
+    /// <summary>
+    /// 系统级 GPU 背景：把窗口区域裁成胶囊形状，DWM 亚克力模糊只在胶囊内生效，
+    /// 合成器全 GPU 完成，动画跟随显示器刷新率（240Hz 即 240 帧）。
+    /// </summary>
+    private void UpdateWindowRegion()
     {
         try
         {
-            if (_displayMode == 2) return;
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            if (hwnd == IntPtr.Zero) return;
             var dpi = VisualTreeHelper.GetDpi(this);
-            var origin = Capsule.PointToScreen(new Point(0, 0));
-            var w = (int)(Capsule.ActualWidth * dpi.DpiScaleX);
-            var h = (int)(Capsule.ActualHeight * dpi.DpiScaleY);
-            // 多截一圈给模糊和放大留边
-            var pad = 30;
-            Capsule.Clip = new RectangleGeometry(
-                new Rect(0, 0, Capsule.ActualWidth, Capsule.ActualHeight),
-                Capsule.CornerRadius.TopLeft, Capsule.CornerRadius.TopLeft);
-            var img = Services.GlassBackdrop.Capture(
-                (int)origin.X - pad, (int)origin.Y - pad, w + pad * 2, h + pad * 2);
-            if (img is not null) GlassBackdropImage.Source = img;
-            if (GlassBackdropImage.Effect is Services.LiquidGlassEffect glass)
-            {
-                glass.Size = new Point(Capsule.ActualWidth, Capsule.ActualHeight);
-                glass.Radius = Capsule.CornerRadius.TopLeft;
-            }
+            var origin = Capsule.TranslatePoint(new Point(0, 0), this);
+            var left = (int)(origin.X * dpi.DpiScaleX);
+            var top = (int)(origin.Y * dpi.DpiScaleY);
+            var right = left + (int)(Capsule.Width * dpi.DpiScaleX);
+            var bottom = top + (int)(Capsule.Height * dpi.DpiScaleY);
+            var diameter = (int)(Capsule.CornerRadius.TopLeft * 2 * dpi.DpiScaleX);
+            var region = CreateRoundRectRgn(left, top, right, bottom, diameter, diameter);
+            SetWindowRgn(hwnd, region, true);
         }
         catch { }
     }
+
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
         Top = 0;
-        // 亚克力模糊按整个窗口矩形生效，会糊掉胶囊周围一大片，已禁用
+        EnableAcrylicBlur();
+        UpdateWindowRegion();
         InstallMouseHook();
         DeepSeekCardIcon.Source = IconFromBase64(IconAssets.Deepseek);
         DeepSeekPageIcon.Source = IconFromBase64(IconAssets.Deepseek);
@@ -182,18 +187,6 @@ public partial class MainWindow : Window
         modeTimer.Tick += (_, _) => CheckDisplayMode();
         modeTimer.Start();
 
-        var glassTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
-        glassTimer.Tick += (_, _) => RefreshGlassBackdrop();
-        glassTimer.Start();
-        try
-        {
-            GlassBackdropImage.Effect = new Services.LiquidGlassEffect();
-        }
-        catch
-        {
-            GlassBackdropImage.Effect = new BlurEffect { Radius = 22 };
-        }
-        RefreshGlassBackdrop();
 
         var resourceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         resourceTimer.Tick += (_, _) =>
@@ -956,6 +949,7 @@ public partial class MainWindow : Window
         Capsule.CornerRadius = new CornerRadius(Math.Max(0, Lerp(_fromR, _toR, p)));
         Capsule.Margin = new Thickness(0, Lerp(_fromTop, _toTop, p), 0, 0);
         Capsule.Opacity = Math.Clamp(Lerp(_fromOpacity, _toOpacity, t), 0, 1);
+        UpdateWindowRegion();
 
         var contentP = Math.Clamp((t - 0.1) / 0.9, 0, 1);
         ExpandedPanel.Opacity = _expanded ? contentP : 1 - contentP;
@@ -973,6 +967,7 @@ public partial class MainWindow : Window
             Capsule.CornerRadius = new CornerRadius(_toR);
             Capsule.Margin = new Thickness(0, _toTop, 0, 0);
             Capsule.Opacity = _toOpacity;
+            UpdateWindowRegion();
             if (!_expanded) ExpandedPanel.Visibility = Visibility.Collapsed;
         }
     }
