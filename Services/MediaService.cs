@@ -183,6 +183,62 @@ public sealed class MediaService
     }
 
     [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out POINT point);
+    [DllImport("user32.dll")]
+    private static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")]
+    private static extern void mouse_event(uint flags, uint dx, uint dy, uint data, IntPtr extra);
+    private struct POINT { public int X; public int Y; }
+
+    /// <summary>后台点击 QQ音乐进度条对应位置（最接近真拖动）。</summary>
+    public bool TrySeekByClickingProgressBar(double ratio)
+    {
+        try
+        {
+            var proc = System.Diagnostics.Process.GetProcessesByName("QQMusic")
+                .FirstOrDefault(p => p.MainWindowHandle != IntPtr.Zero);
+            if (proc is null) return false;
+            var root = System.Windows.Automation.AutomationElement.FromHandle(
+                proc.MainWindowHandle);
+            System.Windows.Automation.AutomationElement? bar = null;
+            foreach (var type in new[]
+                     {
+                         System.Windows.Automation.ControlType.Slider,
+                         System.Windows.Automation.ControlType.ProgressBar,
+                     })
+            {
+                var found = root.FindAll(
+                    System.Windows.Automation.TreeScope.Descendants,
+                    new System.Windows.Automation.PropertyCondition(
+                        System.Windows.Automation.AutomationElement.ControlTypeProperty, type));
+                foreach (System.Windows.Automation.AutomationElement el in found)
+                {
+                    var r = el.Current.BoundingRectangle;
+                    if (r.Width > 200 && r.Height is > 2 and < 60) { bar = el; break; }
+                }
+                if (bar is not null) break;
+            }
+            if (bar is null) return false;
+            var rect = bar.Current.BoundingRectangle;
+            var x = (int)(rect.Left + ratio * rect.Width);
+            var y = (int)(rect.Top + rect.Height / 2);
+            GetCursorPos(out var old);
+            var previous = GetForegroundWindow();
+            SetForegroundWindow(proc.MainWindowHandle);
+            System.Threading.Thread.Sleep(120);
+            SetCursorPos(x, y);
+            mouse_event(0x0002, 0, 0, 0, IntPtr.Zero); // left down
+            System.Threading.Thread.Sleep(60);
+            mouse_event(0x0004, 0, 0, 0, IntPtr.Zero); // left up
+            System.Threading.Thread.Sleep(80);
+            SetCursorPos(old.X, old.Y);
+            if (previous != IntPtr.Zero) SetForegroundWindow(previous);
+            return true;
+        }
+        catch { return false; }
+    }
+
+    [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("user32.dll")]
