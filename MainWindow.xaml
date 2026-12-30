@@ -79,7 +79,7 @@
             <Grid>
                 <Image x:Name="CoverBackground" Stretch="UniformToFill" Opacity="0.16"
                        Visibility="Collapsed"/>
-                <Grid Margin="18,10,18,12">
+                <Grid x:Name="InnerGrid" Margin="18,10,18,12">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/><RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
