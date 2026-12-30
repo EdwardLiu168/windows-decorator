@@ -109,13 +109,7 @@
                                     <Border CornerRadius="12" Background="#2EFFFFFF" ClipToBounds="True">
                                         <Image x:Name="CoverImage" Stretch="UniformToFill"/>
                                     </Border>
-                                    <Border x:Name="AppBadge" HorizontalAlignment="Right"
-                                            VerticalAlignment="Bottom" CornerRadius="7"
-                                            Background="#31C27C" Padding="4,1" Margin="0,0,-4,-4"
-                                            Visibility="Collapsed">
-                                        <TextBlock x:Name="AppBadgeText" Text="QQ" Foreground="White"
-                                                   FontSize="9" FontWeight="Bold"/>
-                                    </Border>
+                                    <Image x:Name="AppBadge" Width="22" Height="22" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-5,-5" Visibility="Collapsed"/>
                                 </Grid>
                                 <StackPanel Grid.Column="1" Margin="14,2,0,0" VerticalAlignment="Center">
                                     <TextBlock x:Name="SongTitleText" Text="暂无播放" Foreground="White"
@@ -176,7 +170,7 @@
                                 <Border Grid.Column="2" Style="{StaticResource Card}" Margin="6,0,0,0"
                                         MouseLeftButtonUp="AiCard_Click">
                                     <StackPanel>
-                                        <TextBlock Text="🐋 DeepSeek ›" Style="{StaticResource Label}"/>
+                                        <StackPanel Orientation="Horizontal"><Image x:Name="DeepSeekCardIcon" Width="16" Height="16"/><TextBlock Text=" DeepSeek ›" Style="{StaticResource Label}" VerticalAlignment="Center"/></StackPanel>
                                         <TextBlock x:Name="AiBalanceText" Text="未配置" Style="{StaticResource Value}"/>
                                         <TextBlock Text="点击查看余额" Style="{StaticResource Label}"/>
                                     </StackPanel>
@@ -215,7 +209,7 @@
                         <!-- AI 详情页 -->
                         <StackPanel x:Name="AiPage" Visibility="Collapsed">
                             <StackPanel Orientation="Horizontal">
-                                <TextBlock Text="🐋" FontSize="30" VerticalAlignment="Center"/>
+                                <Image x:Name="DeepSeekPageIcon" Width="40" Height="40" VerticalAlignment="Center"/>
                                 <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
                                     <TextBlock Text="DeepSeek" Foreground="White" FontSize="18"
                                                FontWeight="SemiBold"/>
