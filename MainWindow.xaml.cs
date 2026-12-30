@@ -293,6 +293,9 @@ public partial class MainWindow : Window
             var liked = _settings.Settings.LikedSongs.Contains(_media.Title + "|" + _media.Artist);
             LikeIcon.Fill = Brush(liked ? "#FB7185" : "Transparent");
             LikeIcon.Stroke = Brush(liked ? "#FB7185" : "#FFFFFF");
+            DebugText.Text =
+                $"歌词源 {_lyricService.LastSource} · {_lyricService.LastLineCount} 行 · " +
+                $"本地进度 {_media.Position:mm\:ss} / {_media.Duration:mm\:ss}";
             LyricToggleButton.Foreground = Brush(
                 _settings.Settings.LyricOnIsland ? "#4ADE80" : "#FFFFFF");
         }
@@ -905,7 +908,10 @@ public partial class MainWindow : Window
         var target = TimeSpan.FromSeconds(_media.Duration.TotalSeconds * ratio);
         _clockBasePosition = target;
         _clockBaseTime = DateTime.Now;
-        var ok = await _mediaService.SeekAsync(target);
+        // QQ音乐的系统拖进度接口会假装成功但实际不动，直接走方向键
+        var ok = _media.AppName == "QQ音乐"
+            ? false
+            : await _mediaService.SeekAsync(target);
         if (!ok)
         {
             // QQ音乐不支持系统拖进度：给它的窗口发左右方向键快进/快退（每次约5秒）
