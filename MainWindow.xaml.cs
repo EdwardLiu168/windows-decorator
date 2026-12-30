@@ -1,41 +1,740 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using Windows.Media;
 using WindowsDecorator.Services;
 
 namespace WindowsDecorator;
 
 public partial class MainWindow : Window
 {
-    private const double CollapsedWidth = 340;
+    private const double NormalWidth = 300;
+    private const double LyricWidth = 470;
     private const double CollapsedHeight = 46;
     private const double ExpandedWidth = 560;
-    private const double ExpandedHeight = 340;
-    private const double CollapsedRadius = 23;
-    private const double ExpandedRadius = 36;
+    private const double MainHeight = 350;
+    private const double DetailHeight = 460;
+    private const double CompactWidth = 110;
+    private const double CompactHeight = 30;
 
     private readonly SystemMonitor _systemMonitor = new();
     private readonly WeatherService _weatherService = new();
     private readonly MediaService _mediaService = new();
     private readonly LyricService _lyricService = new();
     private readonly AiBalanceService _aiBalanceService = new();
+    private readonly ProcessService _processService = new();
+    private readonly SettingsService _settings = new();
 
     private bool _expanded;
+    private string _page = "main";
     private MediaInfo? _media;
+    private string? _currentLyric;
+    private WeatherInfo? _weather;
+    private int _displayMode; // 0 正常 1 紧凑(最大化) 2 隐藏(真全屏)
+    private bool _lyricMode;
 
-    // 逐帧动画状态：用 CompositionTarget.Rendering 跟随屏幕刷新率逐帧绘制，
-    // 60Hz 屏就是 60fps，240Hz 屏就是 240fps，不被定时器帧率限制。
+    // 逐帧动画
     private bool _animating;
-    private double _animFromW, _animFromH, _animFromR, _animFromTop;
-    private double _animToW, _animToH, _animToR, _animToTop;
+    private double _fromW, _fromH, _fromR, _fromTop, _fromOpacity;
+    private double _toW, _toH, _toR, _toTop, _toOpacity;
     private readonly Stopwatch _animClock = new();
-    private const double AnimDurationMs = 460;
+    private double _animDuration = 460;
 
-    // 全局鼠标钩子：点击岛外任意位置自动收起
+    public MainWindow()
+    {
+        InitializeComponent();
+        Loaded += OnLoaded;
+        Closing += (_, _) =>
+        {
+            if (_mouseHook != IntPtr.Zero) UnhookWindowsHookEx(_mouseHook);
+        };
+    }
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
+        Top = 0;
+        InstallMouseHook();
+        ApplySettingsToUi();
+        _systemMonitor.GetCpuPercent();
+
+        var pulse = new DoubleAnimation(0.45, 1.0, TimeSpan.FromMilliseconds(650))
+        {
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+        };
+        MusicNoteText.BeginAnimation(OpacityProperty, pulse);
+
+        var fast = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        fast.Tick += async (_, _) => await RefreshFastAsync();
+        fast.Start();
+
+        var slow = new DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
+        slow.Tick += async (_, _) => await RefreshSlowAsync();
+        slow.Start();
+
+        var modeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
+        modeTimer.Tick += (_, _) => CheckDisplayMode();
+        modeTimer.Start();
+
+        var resourceTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
+        resourceTimer.Tick += (_, _) =>
+        {
+            if (_expanded && _page == "resource") RefreshResourcePage();
+        };
+        resourceTimer.Start();
+
+        await RefreshFastAsync();
+        await RefreshSlowAsync();
+    }
+
+    // ---------- 设置 ----------
+    private void ApplySettingsToUi()
+    {
+        var s = _settings.Settings;
+        CoverSideRadio.IsChecked = s.CoverMode == "side";
+        CoverBgRadio.IsChecked = s.CoverMode == "background";
+        LyricOnIslandCheck.IsChecked = s.LyricOnIsland;
+        OpacitySlider.Value = s.IslandOpacity;
+        CustomColorBox.Text = s.IslandColor;
+        ApplyIslandColor(s.IslandColor, s.IslandOpacity);
+        BuildColorPresets();
+        UpdateCoverMode();
+    }
+
+    private void ApplyIslandColor(string hex, double opacity)
+    {
+        try
+        {
+            var color = (Color)ColorConverter.ConvertFromString(hex);
+            color.A = (byte)(opacity * 255);
+            Capsule.Background = new SolidColorBrush(color);
+        }
+        catch { }
+    }
+
+    private void BuildColorPresets()
+    {
+        string[] presets = { "#1A1A20", "#0F172A", "#1E3A5F", "#3B1F4E", "#4A1942",
+                             "#123332", "#3D2C1E", "#5C1A1A", "#F5F5F7", "#FFFFFF" };
+        ColorPresetsPanel.Children.Clear();
+        foreach (var hex in presets)
+        {
+            var btn = new Button
+            {
+                Width = 30, Height = 30, Margin = new Thickness(0, 0, 8, 0),
+                Background = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex)),
+                BorderBrush = new SolidColorBrush(Color.FromArgb(80, 255, 255, 255)),
+                BorderThickness = new Thickness(1), Cursor = Cursors.Hand, Tag = hex,
+            };
+            btn.Template = CircleTemplate();
+            btn.Click += (_, _) =>
+            {
+                _settings.Settings.IslandColor = hex;
+                CustomColorBox.Text = hex;
+                ApplyIslandColor(hex, _settings.Settings.IslandOpacity);
+                _settings.Save();
+            };
+            btn.PreviewMouseLeftButtonUp += Button_PreviewMouseLeftButtonUp;
+            ColorPresetsPanel.Children.Add(btn);
+        }
+    }
+
+    private static ControlTemplate CircleTemplate()
+    {
+        var template = new ControlTemplate(typeof(Button));
+        var ellipse = new FrameworkElementFactory(typeof(System.Windows.Shapes.Ellipse));
+        ellipse.SetBinding(System.Windows.Shapes.Shape.FillProperty,
+            new System.Windows.Data.Binding("Background") { RelativeSource = RelativeSource.TemplatedParent });
+        ellipse.SetBinding(System.Windows.Shapes.Shape.StrokeProperty,
+            new System.Windows.Data.Binding("BorderBrush") { RelativeSource = RelativeSource.TemplatedParent });
+        ellipse.SetValue(System.Windows.Shapes.Shape.StrokeThicknessProperty, 1.0);
+        template.VisualTree = ellipse;
+        return template;
+    }
+
+    private void CoverMode_Checked(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        _settings.Settings.CoverMode = CoverBgRadio.IsChecked == true ? "background" : "side";
+        _settings.Save();
+        UpdateCoverMode();
+    }
+
+    private void UpdateCoverMode()
+    {
+        var bg = _settings.Settings.CoverMode == "background";
+        CoverBackground.Visibility = bg && CoverBackground.Source is not null
+            ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void LyricOnIsland_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        _settings.Settings.LyricOnIsland = LyricOnIslandCheck.IsChecked == true;
+        _settings.Save();
+        UpdateCapsuleLayout();
+    }
+
+    private void ApplyColor_Click(object sender, RoutedEventArgs e)
+    {
+        var hex = CustomColorBox.Text.Trim();
+        if (!hex.StartsWith('#')) hex = "#" + hex;
+        try
+        {
+            _ = (Color)ColorConverter.ConvertFromString(hex);
+            _settings.Settings.IslandColor = hex;
+            ApplyIslandColor(hex, _settings.Settings.IslandOpacity);
+            _settings.Save();
+        }
+        catch { CustomColorBox.Text = _settings.Settings.IslandColor; }
+    }
+
+    private void OpacitySlider_Changed(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsLoaded) return;
+        _settings.Settings.IslandOpacity = e.NewValue;
+        ApplyIslandColor(_settings.Settings.IslandColor, e.NewValue);
+        _settings.Save();
+    }
+
+    // ---------- 刷新 ----------
+    private async Task RefreshFastAsync()
+    {
+        ClockText.Text = DateTime.Now.ToString("HH:mm");
+        var cpu = _systemMonitor.GetCpuPercent();
+        var (usedGb, totalGb, memPercent) = _systemMonitor.GetMemory();
+        CpuText.Text = $"CPU {cpu:0}%";
+        MemoryText.Text = $"内存 {usedGb:0.0}/{totalGb:0} GB ({memPercent:0}%)";
+
+        _media = await _mediaService.GetCurrentAsync();
+        if (_media is not null && !string.IsNullOrWhiteSpace(_media.Title))
+        {
+            _currentLyric = await _lyricService.GetCurrentLineAsync(
+                _media.Title, _media.Artist, _media.Position);
+            SongTitleText.Text = _media.Title;
+            SongArtistText.Text = _media.Artist;
+            LyricText.Text = _currentLyric ?? "（暂无歌词）";
+            MediaAppText.Text = _media.AppName;
+            PlayPauseButton.Content = _media.IsPlaying ? "" : "";
+            ShuffleButton.Foreground = Brush(_media.Shuffle == true ? "#4ADE80" : "#99FFFFFF");
+            RepeatButton.Foreground = Brush(
+                _media.RepeatMode is MediaPlaybackAutoRepeatMode.List
+                    or MediaPlaybackAutoRepeatMode.Track ? "#4ADE80" : "#99FFFFFF");
+            RepeatButton.Content = _media.RepeatMode == MediaPlaybackAutoRepeatMode.Track
+                ? "" : "";
+            UpdateCover(_media);
+            UpdateAppBadge(_media.AppName);
+        }
+        else
+        {
+            _currentLyric = null;
+            SongTitleText.Text = "暂无播放";
+            SongArtistText.Text = "在 QQ音乐 / 网易云 / 酷狗 播放歌曲后自动显示";
+            LyricText.Text = "";
+            MediaAppText.Text = "";
+            PlayPauseButton.Content = "";
+            AppBadge.Visibility = Visibility.Collapsed;
+        }
+
+        MusicNoteText.Visibility = _media is { IsPlaying: true } && _displayMode == 0
+            ? Visibility.Visible : Visibility.Collapsed;
+        UpdateCapsuleLayout();
+    }
+
+    private void UpdateCover(MediaInfo media)
+    {
+        if (media.CoverBytes is null) return;
+        try
+        {
+            var image = new BitmapImage();
+            using var ms = new MemoryStream(media.CoverBytes);
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.StreamSource = ms;
+            image.EndInit();
+            image.Freeze();
+            CoverImage.Source = image;
+            CoverBackground.Source = image;
+            UpdateCoverMode();
+        }
+        catch { }
+    }
+
+    private void UpdateAppBadge(string appName)
+    {
+        (string text, string color)? badge = appName switch
+        {
+            "QQ音乐" => ("QQ", "#31C27C"),
+            "网易云音乐" => ("网易云", "#E60026"),
+            "酷狗音乐" => ("酷狗", "#2CA2F9"),
+            "Spotify" => ("S", "#1DB954"),
+            _ => null,
+        };
+        if (badge is null) { AppBadge.Visibility = Visibility.Collapsed; return; }
+        AppBadgeText.Text = badge.Value.text;
+        AppBadge.Background = Brush(badge.Value.color);
+        AppBadge.Visibility = Visibility.Visible;
+    }
+
+    private async Task RefreshSlowAsync()
+    {
+        _weather = await _weatherService.GetAsync();
+        if (_weather is not null)
+        {
+            WeatherText.Text = $"{_weather.City} {_weather.TempC:0}°C {_weather.Description}";
+            WeatherSubText.Text = $"体感 {_weather.FeelsLikeC:0}°C · 湿度 {_weather.Humidity}%";
+            WeatherIconText.Text = _weather.Icon;
+            WeatherIconText.Foreground = Brush(_weather.IconColor);
+            WeatherCapsuleText.Text = $"{_weather.TempC:0}°C {_weather.Description}";
+            FillWeatherPage();
+        }
+        await RefreshAiAsync();
+    }
+
+    private async Task RefreshAiAsync()
+    {
+        var key = _settings.GetDeepSeekKey();
+        if (key is null)
+        {
+            AiBalanceText.Text = "未配置";
+            AiBigBalanceText.Text = "未配置";
+            AiConsumeText.Text = "在下方输入 API Key 后即可查看余额";
+            return;
+        }
+        var result = await _aiBalanceService.GetDeepSeekAsync(key);
+        if (result is null)
+        {
+            AiBalanceText.Text = "查询失败";
+            AiBigBalanceText.Text = "查询失败";
+            AiConsumeText.Text = "Key 可能无效或网络不通，检查后重试";
+            return;
+        }
+        var (balance, currency) = result.Value;
+        _settings.RecordBalance(balance);
+        var symbol = currency == "CNY" ? "¥" : currency + " ";
+        AiBalanceText.Text = $"{symbol}{balance:0.00}";
+        AiBigBalanceText.Text = $"{symbol}{balance:0.00}";
+        var history = _settings.Settings.BalanceHistory;
+        if (history.Count >= 2)
+        {
+            var consumed = history[0].Balance - balance;
+            AiConsumeText.Text = consumed > 0
+                ? $"自 {history[0].Time:MM-dd} 记录以来已消耗 {symbol}{consumed:0.00}"
+                : "余额暂无变化";
+        }
+        else
+        {
+            AiConsumeText.Text = "已记录当前余额，之后会在这里显示消耗走势";
+        }
+        FillBalanceChart();
+    }
+
+    private void FillBalanceChart()
+    {
+        BalanceChartPanel.Children.Clear();
+        var history = _settings.Settings.BalanceHistory.TakeLast(24).ToList();
+        if (history.Count == 0) return;
+        var max = history.Max(h => h.Balance);
+        var min = history.Min(h => h.Balance);
+        foreach (var sample in history)
+        {
+            var ratio = max > min ? (sample.Balance - min) / (max - min) : 1;
+            BalanceChartPanel.Children.Add(new Border
+            {
+                Width = 12,
+                Height = 10 + ratio * 50,
+                Margin = new Thickness(0, 0, 5, 0),
+                CornerRadius = new CornerRadius(3),
+                Background = Brush("#4D6BFE"),
+                VerticalAlignment = VerticalAlignment.Bottom,
+                ToolTip = $"{sample.Time:MM-dd HH:mm} ¥{sample.Balance:0.00}",
+            });
+        }
+    }
+
+    private void FillWeatherPage()
+    {
+        if (_weather is null) return;
+        WeatherBigIcon.Text = _weather.Icon;
+        WeatherBigIcon.Foreground = Brush(_weather.IconColor);
+        WeatherBigText.Text = $"{_weather.TempC:0}°C {_weather.Description}";
+        WeatherDetailText.Text =
+            $"{_weather.City} · 体感 {_weather.FeelsLikeC:0}°C · 湿度 {_weather.Humidity}% · " +
+            $"{_weather.WindDirection} {_weather.WindKmh:0} km/h";
+
+        HourlyPanel.Children.Clear();
+        foreach (var h in _weather.Hourly)
+        {
+            var panel = new StackPanel { Width = 58, Margin = new Thickness(0, 0, 4, 0) };
+            panel.Children.Add(Centered(h.Time, "#99FFFFFF", 11));
+            panel.Children.Add(Centered(h.Icon, h.IconColor, 20));
+            panel.Children.Add(Centered($"{h.TempC:0}°", "White", 13));
+            HourlyPanel.Children.Add(panel);
+        }
+
+        DailyPanel.Children.Clear();
+        foreach (var d in _weather.Daily)
+        {
+            var grid = new Grid { Margin = new Thickness(0, 4, 0, 4) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(60) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.Children.Add(Cell(d.Day, "White", 13, 0));
+            grid.Children.Add(Cell(d.Icon, d.IconColor, 16, 1));
+            grid.Children.Add(Cell(d.Description, "#99FFFFFF", 12, 2));
+            grid.Children.Add(Cell($"{d.MinC:0}° ~ {d.MaxC:0}°", "White", 13, 3));
+            DailyPanel.Children.Add(grid);
+        }
+    }
+
+    private void RefreshResourcePage()
+    {
+        var cpu = _systemMonitor.GetCpuPercent();
+        var (usedGb, totalGb, memPercent) = _systemMonitor.GetMemory();
+        var gpu = _processService.GetGpuPercent();
+        var (diskUsed, diskTotal, diskPercent) = _processService.GetStorage();
+
+        UsageBarsPanel.Children.Clear();
+        UsageBarsPanel.Children.Add(UsageBar("CPU", cpu, $"{cpu:0}%", "#38BDF8"));
+        UsageBarsPanel.Children.Add(UsageBar("GPU", Math.Max(0, gpu),
+            gpu < 0 ? "暂不可用" : $"{gpu:0}%", "#A78BFA"));
+        UsageBarsPanel.Children.Add(UsageBar("内存", memPercent,
+            $"{usedGb:0.0}/{totalGb:0} GB · {memPercent:0}%", "#4ADE80"));
+        UsageBarsPanel.Children.Add(UsageBar("存储 C:", diskPercent,
+            $"{diskUsed:0}/{diskTotal:0} GB · {diskPercent:0}%", "#FFC53D"));
+
+        TopProcessesPanel.Children.Clear();
+        foreach (var p in _processService.TopByMemory())
+        {
+            var grid = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition());
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.Children.Add(Cell(p.Name, "White", 13, 0));
+            grid.Children.Add(Cell(p.MemoryMb >= 1024
+                ? $"{p.MemoryMb / 1024:0.00} GB" : $"{p.MemoryMb:0} MB", "#99FFFFFF", 12, 1));
+            TopProcessesPanel.Children.Add(grid);
+        }
+    }
+
+    private static Grid UsageBar(string label, double percent, string value, string color)
+    {
+        var grid = new Grid { Margin = new Thickness(0, 5, 0, 5) };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition());
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        grid.Children.Add(Cell(label, "White", 13, 0));
+
+        var track = new Border
+        {
+            Height = 10, CornerRadius = new CornerRadius(5),
+            Background = Brush("#2EFFFFFF"), VerticalAlignment = VerticalAlignment.Center,
+        };
+        var fill = new Border
+        {
+            Height = 10, CornerRadius = new CornerRadius(5), Background = Brush(color),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Width = Math.Clamp(percent, 0, 100) / 100.0 * 260,
+        };
+        var barGrid = new Grid();
+        barGrid.Children.Add(track);
+        barGrid.Children.Add(fill);
+        Grid.SetColumn(barGrid, 1);
+        grid.Children.Add(barGrid);
+        grid.Children.Add(Cell(value, "#99FFFFFF", 12, 2));
+        return grid;
+    }
+
+    private static TextBlock Centered(string text, string color, double size) => new()
+    {
+        Text = text, Foreground = Brush(color), FontSize = size,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        Margin = new Thickness(0, 2, 0, 2),
+    };
+
+    private static TextBlock Cell(string text, string color, double size, int column)
+    {
+        var tb = new TextBlock
+        {
+            Text = text, Foreground = Brush(color), FontSize = size,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        Grid.SetColumn(tb, column);
+        return tb;
+    }
+
+    private static SolidColorBrush Brush(string hex) =>
+        new((Color)ColorConverter.ConvertFromString(hex));
+
+    // ---------- 页面导航 ----------
+    private void ShowPage(string page)
+    {
+        _page = page;
+        MainPage.Visibility = page == "main" ? Visibility.Visible : Visibility.Collapsed;
+        WeatherPage.Visibility = page == "weather" ? Visibility.Visible : Visibility.Collapsed;
+        ResourcePage.Visibility = page == "resource" ? Visibility.Visible : Visibility.Collapsed;
+        AiPage.Visibility = page == "ai" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsPage.Visibility = page == "settings" ? Visibility.Visible : Visibility.Collapsed;
+        BackButton.Visibility = page == "main" ? Visibility.Collapsed : Visibility.Visible;
+        SettingsButton.Visibility = page == "main" ? Visibility.Visible : Visibility.Collapsed;
+        if (page == "resource") RefreshResourcePage();
+        if (_expanded)
+            AnimateTo(ExpandedWidth, page == "main" ? MainHeight : DetailHeight, 36, 8, 1);
+    }
+
+    private void WeatherCard_Click(object sender, MouseButtonEventArgs e)
+    { e.Handled = true; ShowPage("weather"); }
+
+    private void ResourceCard_Click(object sender, MouseButtonEventArgs e)
+    { e.Handled = true; ShowPage("resource"); }
+
+    private void AiCard_Click(object sender, MouseButtonEventArgs e)
+    { e.Handled = true; ShowPage("ai"); _ = RefreshAiAsync(); }
+
+    private void Settings_Click(object sender, RoutedEventArgs e) => ShowPage("settings");
+
+    private void Back_Click(object sender, RoutedEventArgs e) => ShowPage("main");
+
+    private async void SaveAiKey_Click(object sender, RoutedEventArgs e)
+    {
+        var key = AiKeyBox.Password.Trim();
+        if (key.Length == 0) return;
+        _settings.SetDeepSeekKey(key);
+        AiKeyBox.Clear();
+        AiConsumeText.Text = "已保存，正在查询余额…";
+        await RefreshAiAsync();
+    }
+
+    private void GetAiKey_Click(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        try
+        {
+            Process.Start(new ProcessStartInfo("https://platform.deepseek.com/api_keys")
+                { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    // ---------- 展开 / 收起 / 布局 ----------
+    private void Capsule_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (_displayMode == 2) return;
+        SetExpanded(!_expanded);
+    }
+
+    private void SetExpanded(bool expanded)
+    {
+        if (_expanded == expanded) return;
+        _expanded = expanded;
+        if (expanded)
+        {
+            ExpandedPanel.Visibility = Visibility.Visible;
+            ShowPage("main");
+            AnimateTo(ExpandedWidth, MainHeight, 36, 8, 1);
+        }
+        else
+        {
+            UpdateCapsuleLayout(animate: true);
+        }
+    }
+
+    private void UpdateCapsuleLayout(bool animate = false)
+    {
+        if (_expanded || _displayMode == 2) return;
+        var wantLyric = _displayMode == 0 && _settings.Settings.LyricOnIsland &&
+                        _media is { IsPlaying: true } && !string.IsNullOrEmpty(_currentLyric);
+        var lyricChanged = wantLyric != _lyricMode;
+        _lyricMode = wantLyric;
+
+        // 歌词模式：天气文字淡出只留图标，时间靠拢图标，歌词在中间展开
+        WeatherCapsuleText.Visibility =
+            wantLyric || _displayMode == 1 ? Visibility.Collapsed : Visibility.Visible;
+        WeatherIconText.Visibility = _displayMode == 1 ? Visibility.Collapsed : Visibility.Visible;
+        CapsuleLyricText.Visibility = wantLyric ? Visibility.Visible : Visibility.Collapsed;
+        CapsuleLyricText.Text = wantLyric ? _currentLyric : "";
+        ClockText.Margin = new Thickness(wantLyric ? 8 : 14, 0, wantLyric ? 12 : 14, 0);
+
+        double w, h, r, top;
+        if (_displayMode == 1) { w = CompactWidth; h = CompactHeight; r = 0; top = 0; }
+        else if (wantLyric) { w = LyricWidth; h = CollapsedHeight; r = 23; top = 12; }
+        else { w = NormalWidth; h = CollapsedHeight; r = 23; top = 12; }
+
+        if (animate || lyricChanged || Math.Abs(Capsule.Width - w) > 1)
+            AnimateTo(w, h, r, top, 1);
+    }
+
+    // ---------- 全屏 / 最大化检测 ----------
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RectStruct rect);
+
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    private static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder text, int count);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RectStruct { public int Left, Top, Right, Bottom; }
+
+    private void CheckDisplayMode()
+    {
+        try
+        {
+            var fg = GetForegroundWindow();
+            var sb = new System.Text.StringBuilder(256);
+            GetClassName(fg, sb, 256);
+            var cls = sb.ToString();
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var screenW = SystemParameters.PrimaryScreenWidth * dpi.DpiScaleX;
+            var screenH = SystemParameters.PrimaryScreenHeight * dpi.DpiScaleY;
+            var workH = SystemParameters.WorkArea.Height * dpi.DpiScaleY;
+
+            var mode = 0;
+            if (fg != IntPtr.Zero && cls is not ("Progman" or "WorkerW" or "Shell_TrayWnd") &&
+                GetWindowRect(fg, out var rect))
+            {
+                var w = rect.Right - rect.Left;
+                var h = rect.Bottom - rect.Top;
+                var coversScreen = rect.Left <= 2 && rect.Top <= 2 &&
+                                   w >= screenW - 4 && h >= screenH - 4;
+                var coversWorkArea = rect.Left <= 2 && rect.Top <= 2 &&
+                                     w >= screenW - 4 && h >= workH - 4;
+                if (coversScreen && h > workH + 4) mode = 2;       // 真全屏：隐藏
+                else if (coversWorkArea) mode = 1;                  // 最大化：紧凑时间条
+            }
+
+            if (mode == _displayMode) return;
+            _displayMode = mode;
+            if (mode == 2)
+            {
+                _expanded = false;
+                AnimateTo(Capsule.Width, Capsule.Height, Capsule.CornerRadius.TopLeft,
+                    Capsule.Margin.Top, 0);
+            }
+            else
+            {
+                if (!_expanded) UpdateCapsuleLayout(animate: true);
+                else AnimateTo(ExpandedWidth,
+                    _page == "main" ? MainHeight : DetailHeight, 36, 8, 1);
+            }
+            MusicNoteText.Visibility = _media is { IsPlaying: true } && mode == 0
+                ? Visibility.Visible : Visibility.Collapsed;
+        }
+        catch { }
+    }
+
+    // ---------- 逐帧动画 ----------
+    private void AnimateTo(double w, double h, double r, double top, double opacity)
+    {
+        _fromW = Capsule.Width; _fromH = Capsule.Height;
+        _fromR = Capsule.CornerRadius.TopLeft; _fromTop = Capsule.Margin.Top;
+        _fromOpacity = Capsule.Opacity;
+        _toW = w; _toH = h; _toR = r; _toTop = top; _toOpacity = opacity;
+        _animDuration = 460;
+        if (!_animating)
+        {
+            _animating = true;
+            CompositionTarget.Rendering += OnRenderingFrame;
+        }
+        _animClock.Restart();
+    }
+
+    private void OnRenderingFrame(object? sender, EventArgs e)
+    {
+        var t = Math.Min(1.0, _animClock.Elapsed.TotalMilliseconds / _animDuration);
+        // 收起时回弹更克制，避免最后一帧文字被截断
+        var expanding = _toW > _fromW || _toH > _fromH;
+        var p = EaseOutBack(t, expanding ? 1.1 : 0.45);
+
+        Capsule.Width = Lerp(_fromW, _toW, p);
+        Capsule.Height = Lerp(_fromH, _toH, p);
+        Capsule.CornerRadius = new CornerRadius(Math.Max(0, Lerp(_fromR, _toR, p)));
+        Capsule.Margin = new Thickness(0, Lerp(_fromTop, _toTop, p), 0, 0);
+        Capsule.Opacity = Math.Clamp(Lerp(_fromOpacity, _toOpacity, EaseOutCubic(t)), 0, 1);
+
+        var contentP = Math.Clamp((t - 0.12) / 0.88, 0, 1);
+        ExpandedPanel.Opacity = _expanded ? contentP : 1 - contentP;
+        var scale = _expanded ? Lerp(0.96, 1.0, EaseOutCubic(contentP))
+                              : Lerp(1.0, 0.96, EaseOutCubic(contentP));
+        ExpandedScale.ScaleX = scale;
+        ExpandedScale.ScaleY = scale;
+
+        if (t >= 1.0)
+        {
+            CompositionTarget.Rendering -= OnRenderingFrame;
+            _animating = false;
+            Capsule.Width = _toW; Capsule.Height = _toH;
+            Capsule.CornerRadius = new CornerRadius(_toR);
+            Capsule.Margin = new Thickness(0, _toTop, 0, 0);
+            Capsule.Opacity = _toOpacity;
+            if (!_expanded) ExpandedPanel.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private static double Lerp(double from, double to, double p) => from + (to - from) * p;
+    private static double EaseOutCubic(double t) => 1 - Math.Pow(1 - t, 3);
+
+    private static double EaseOutBack(double t, double c1)
+    {
+        var c3 = c1 + 1;
+        return 1 + c3 * Math.Pow(t - 1, 3) + c1 * Math.Pow(t - 1, 2);
+    }
+
+    // ---------- 播放控制 ----------
+    private void Button_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        => e.Handled = true;
+
+    private async void PlayPause_Click(object sender, RoutedEventArgs e)
+    {
+        await _mediaService.TogglePlayPauseAsync();
+        await Task.Delay(300);
+        await RefreshFastAsync();
+    }
+
+    private async void Next_Click(object sender, RoutedEventArgs e)
+    {
+        await _mediaService.NextAsync();
+        await Task.Delay(500);
+        await RefreshFastAsync();
+    }
+
+    private async void Previous_Click(object sender, RoutedEventArgs e)
+    {
+        await _mediaService.PreviousAsync();
+        await Task.Delay(500);
+        await RefreshFastAsync();
+    }
+
+    private async void Shuffle_Click(object sender, RoutedEventArgs e)
+    {
+        if (_media?.Shuffle is bool current)
+            await _mediaService.ToggleShuffleAsync(current);
+        await Task.Delay(300);
+        await RefreshFastAsync();
+    }
+
+    private async void Repeat_Click(object sender, RoutedEventArgs e)
+    {
+        if (_media?.RepeatMode is { } current)
+            await _mediaService.CycleRepeatAsync(current);
+        await Task.Delay(300);
+        await RefreshFastAsync();
+    }
+
+    private void Exit_Click(object sender, RoutedEventArgs e) => Application.Current.Shutdown();
+
+    // ---------- 全局鼠标钩子：点岛外收起 ----------
     private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
     private LowLevelMouseProc? _mouseProc;
     private IntPtr _mouseHook = IntPtr.Zero;
@@ -57,30 +756,15 @@ public partial class MainWindow : Window
     [StructLayout(LayoutKind.Sequential)]
     private struct MouseHookStruct
     {
-        public int X;
-        public int Y;
-        public uint MouseData;
-        public uint Flags;
-        public uint Time;
+        public int X, Y;
+        public uint MouseData, Flags, Time;
         public IntPtr ExtraInfo;
-    }
-
-    public MainWindow()
-    {
-        InitializeComponent();
-        Loaded += OnLoaded;
-        Closing += (_, _) =>
-        {
-            if (_mouseHook != IntPtr.Zero)
-                UnhookWindowsHookEx(_mouseHook);
-        };
     }
 
     private void InstallMouseHook()
     {
-        const int WH_MOUSE_LL = 14;
         _mouseProc = MouseHookCallback;
-        _mouseHook = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc, GetModuleHandle(null), 0);
+        _mouseHook = SetWindowsHookEx(14, _mouseProc, GetModuleHandle(null), 0);
     }
 
     private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -92,202 +776,12 @@ public partial class MainWindow : Window
         {
             var info = Marshal.PtrToStructure<MouseHookStruct>(lParam);
             var dpi = VisualTreeHelper.GetDpi(this);
-            var capsuleLeft = (Left + (Width - Capsule.Width) / 2) * dpi.DpiScaleX;
-            var capsuleTop = (Top + Capsule.Margin.Top) * dpi.DpiScaleY;
-            var capsuleRight = capsuleLeft + Capsule.Width * dpi.DpiScaleX;
-            var capsuleBottom = capsuleTop + Capsule.Height * dpi.DpiScaleY;
-            var inside = info.X >= capsuleLeft && info.X <= capsuleRight &&
-                         info.Y >= capsuleTop && info.Y <= capsuleBottom;
-            if (!inside)
-                Dispatcher.BeginInvoke(() => SetExpanded(false));
+            var left = (Left + (Width - Capsule.Width) / 2) * dpi.DpiScaleX;
+            var top = (Top + Capsule.Margin.Top) * dpi.DpiScaleY;
+            var inside = info.X >= left && info.X <= left + Capsule.Width * dpi.DpiScaleX &&
+                         info.Y >= top && info.Y <= top + Capsule.Height * dpi.DpiScaleY;
+            if (!inside) Dispatcher.BeginInvoke(() => SetExpanded(false));
         }
         return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
-    }
-
-    private async void OnLoaded(object sender, RoutedEventArgs e)
-    {
-        Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
-        Top = 0;
-        InstallMouseHook();
-        _systemMonitor.GetCpuPercent(); // 预热 CPU 采样
-
-        var fastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        fastTimer.Tick += async (_, _) => await RefreshFastAsync();
-        fastTimer.Start();
-
-        var slowTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
-        slowTimer.Tick += async (_, _) => await RefreshSlowAsync();
-        slowTimer.Start();
-
-        // 播放中的音符呼吸闪烁
-        var pulse = new DoubleAnimation(0.45, 1.0, TimeSpan.FromMilliseconds(650))
-        {
-            AutoReverse = true,
-            RepeatBehavior = RepeatBehavior.Forever,
-            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
-        };
-        MusicNoteText.BeginAnimation(OpacityProperty, pulse);
-
-        await RefreshFastAsync();
-        await RefreshSlowAsync();
-    }
-
-    private async Task RefreshFastAsync()
-    {
-        ClockText.Text = DateTime.Now.ToString("HH:mm");
-
-        var cpu = _systemMonitor.GetCpuPercent();
-        var (usedGb, totalGb, memPercent) = _systemMonitor.GetMemory();
-        CpuText.Text = $"CPU {cpu:0}%";
-        MemoryText.Text = $"内存 {usedGb:0.0}/{totalGb:0} GB ({memPercent:0}%)";
-
-        _media = await _mediaService.GetCurrentAsync();
-        if (_media is not null && !string.IsNullOrWhiteSpace(_media.Title))
-        {
-            var lyric = await _lyricService.GetCurrentLineAsync(
-                _media.Title, _media.Artist, _media.Position);
-            SongTitleText.Text = _media.Title;
-            SongArtistText.Text = _media.Artist;
-            LyricText.Text = lyric ?? "（暂无歌词）";
-            MediaAppText.Text = _media.AppName;
-            PlayPauseButton.Content = _media.IsPlaying ? "⏸" : "▶";
-        }
-        else
-        {
-            SongTitleText.Text = "暂无播放";
-            SongArtistText.Text = "在 QQ音乐 / 网易云 / 酷狗 播放歌曲后自动显示";
-            LyricText.Text = "";
-            MediaAppText.Text = "";
-            PlayPauseButton.Content = "▶";
-        }
-
-        // 收起胶囊右侧只用一个音符表明有音乐在播放
-        MusicNoteText.Visibility = _media is { IsPlaying: true }
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-    }
-
-    private async Task RefreshSlowAsync()
-    {
-        var weather = await _weatherService.GetAsync();
-        if (weather is not null)
-        {
-            WeatherText.Text = $"{weather.City} {weather.TempC:0}°C {weather.Description}";
-            WeatherSubText.Text = $"体感 {weather.FeelsLikeC:0}°C";
-            WeatherIconText.Text = weather.Icon;
-            WeatherCapsuleText.Text = $"{weather.TempC:0}°C {weather.Description}";
-        }
-        else
-        {
-            WeatherText.Text = "天气获取失败";
-            WeatherSubText.Text = "";
-        }
-
-        var balance = await _aiBalanceService.GetDeepSeekBalanceTextAsync();
-        AiBalanceText.Text = $"DeepSeek {balance}";
-    }
-
-    private void Capsule_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-    {
-        SetExpanded(!_expanded);
-    }
-
-    private void SetExpanded(bool expanded)
-    {
-        if (_expanded == expanded) return;
-        _expanded = expanded;
-
-        _animFromW = Capsule.Width;
-        _animFromH = Capsule.Height;
-        _animFromR = Capsule.CornerRadius.TopLeft;
-        _animFromTop = Capsule.Margin.Top;
-        _animToW = _expanded ? ExpandedWidth : CollapsedWidth;
-        _animToH = _expanded ? ExpandedHeight : CollapsedHeight;
-        _animToR = _expanded ? ExpandedRadius : CollapsedRadius;
-        // 展开时顶部微微上移，配合四周扩散的饱满感
-        _animToTop = _expanded ? 8 : 12;
-
-        if (_expanded)
-            ExpandedPanel.Visibility = Visibility.Visible;
-
-        if (!_animating)
-        {
-            _animating = true;
-            CompositionTarget.Rendering += OnRenderingFrame;
-        }
-        _animClock.Restart();
-    }
-
-    private void OnRenderingFrame(object? sender, EventArgs e)
-    {
-        var t = Math.Min(1.0, _animClock.Elapsed.TotalMilliseconds / AnimDurationMs);
-        // 弹性缓动：快速扩散、末端轻微回弹，模拟苹果灵动岛的物理感
-        var p = EaseOutBack(t);
-
-        Capsule.Width = Lerp(_animFromW, _animToW, p);
-        Capsule.Height = Lerp(_animFromH, _animToH, p);
-        var radius = Lerp(_animFromR, _animToR, p);
-        Capsule.CornerRadius = new CornerRadius(radius);
-        Capsule.Margin = new Thickness(0, Lerp(_animFromTop, _animToTop, p), 0, 0);
-
-        // 展开内容同步淡入并从 0.94 缩放到 1，像从胶囊里长出来
-        var contentP = Math.Clamp((t - 0.15) / 0.85, 0, 1);
-        ExpandedPanel.Opacity = _expanded ? contentP : 1 - contentP;
-        var scale = _expanded ? Lerp(0.94, 1.0, EaseOutCubic(contentP))
-                              : Lerp(1.0, 0.94, EaseOutCubic(contentP));
-        ExpandedScale.ScaleX = scale;
-        ExpandedScale.ScaleY = scale;
-
-        if (t >= 1.0)
-        {
-            CompositionTarget.Rendering -= OnRenderingFrame;
-            _animating = false;
-            Capsule.Width = _animToW;
-            Capsule.Height = _animToH;
-            Capsule.CornerRadius = new CornerRadius(_animToR);
-            if (!_expanded)
-                ExpandedPanel.Visibility = Visibility.Collapsed;
-        }
-    }
-
-    private static double Lerp(double from, double to, double p) => from + (to - from) * p;
-
-    private static double EaseOutCubic(double t) => 1 - Math.Pow(1 - t, 3);
-
-    private static double EaseOutBack(double t)
-    {
-        const double c1 = 1.2; // 回弹强度，比标准值克制，避免夸张
-        var c3 = c1 + 1;
-        return 1 + c3 * Math.Pow(t - 1, 3) + c1 * Math.Pow(t - 1, 2);
-    }
-
-    private void Button_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-    {
-        e.Handled = true;
-    }
-
-    private async void PlayPause_Click(object sender, RoutedEventArgs e)
-    {
-        await _mediaService.TogglePlayPauseAsync();
-        await RefreshFastAsync();
-    }
-
-    private async void Next_Click(object sender, RoutedEventArgs e)
-    {
-        await _mediaService.NextAsync();
-        await Task.Delay(400);
-        await RefreshFastAsync();
-    }
-
-    private async void Previous_Click(object sender, RoutedEventArgs e)
-    {
-        await _mediaService.PreviousAsync();
-        await Task.Delay(400);
-        await RefreshFastAsync();
-    }
-
-    private void Exit_Click(object sender, RoutedEventArgs e)
-    {
-        Application.Current.Shutdown();
     }
 }
