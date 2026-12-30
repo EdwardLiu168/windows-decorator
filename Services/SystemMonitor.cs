@@ -7,6 +7,8 @@ public sealed class SystemMonitor
 {
     private ulong _prevIdle, _prevKernel, _prevUser;
     private bool _hasPrev;
+    private double _cachedCpu;
+    private DateTime _lastSample = DateTime.MinValue;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FileTime
@@ -39,6 +41,10 @@ public sealed class SystemMonitor
     /// <summary>返回 CPU 占用百分比（0-100）。第一次调用返回 0。</summary>
     public double GetCpuPercent()
     {
+        // 多处调用共享同一采样基线：800ms 内返回缓存，避免互相污染
+        if (DateTime.Now - _lastSample < TimeSpan.FromMilliseconds(800))
+            return _cachedCpu;
+        _lastSample = DateTime.Now;
         if (!GetSystemTimes(out var idle, out var kernel, out var user))
             return 0;
 
@@ -59,7 +65,8 @@ public sealed class SystemMonitor
 
         if (totalDiff == 0) return 0;
         var percent = 100.0 * (1.0 - (double)idleDiff / totalDiff);
-        return Math.Clamp(percent, 0, 100);
+        _cachedCpu = Math.Clamp(percent, 0, 100);
+        return _cachedCpu;
     }
 
     /// <summary>返回 (已用 GB, 总 GB, 占用百分比)。</summary>
