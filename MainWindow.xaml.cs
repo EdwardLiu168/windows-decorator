@@ -791,50 +791,6 @@ public partial class MainWindow : Window
         }
     }
 
-    {
-        const double size = 92, stroke = 9;
-        var radius = (size - stroke) / 2;
-        var canvas = new Canvas { Width = size, Height = size, Margin = new Thickness(8, 0, 8, 0) };
-        canvas.Children.Add(new Ellipse
-        {
-            Width = size - stroke, Height = size - stroke,
-            Stroke = Brush("#26FFFFFF"), StrokeThickness = stroke,
-            Margin = new Thickness(stroke / 2),
-        });
-        var fraction = Math.Clamp(percent / 100.0, 0, 1);
-        if (fraction > 0.001)
-        {
-            var points = new PointCollection();
-            var steps = Math.Max(2, (int)(fraction * 72));
-            for (var i = 0; i <= steps; i++)
-            {
-                var rad = (-90 + fraction * 360 * i / steps) * Math.PI / 180;
-                points.Add(new Point(size / 2 + radius * Math.Cos(rad),
-                    size / 2 + radius * Math.Sin(rad)));
-            }
-            canvas.Children.Add(new Polyline
-            {
-                Points = points, Stroke = Brush(colorHex), StrokeThickness = stroke,
-                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
-                StrokeLineJoin = PenLineJoin.Round,
-            });
-        }
-        var label = new StackPanel { Width = size, Height = size };
-        label.Children.Add(new TextBlock
-        {
-            Text = name, Foreground = Brush("#99FFFFFF"), FontSize = 11,
-            HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 24, 0, 0),
-        });
-        label.Children.Add(new TextBlock
-        {
-            Text = value, Foreground = Brushes.White, FontSize = 17,
-            FontWeight = FontWeights.SemiBold,
-            HorizontalAlignment = HorizontalAlignment.Center,
-        });
-        canvas.Children.Add(label);
-        return canvas;
-    }
-
     private static Grid UsageBar(string label, double percent, string value, string color)
     {
         var grid = new Grid { Margin = new Thickness(0, 5, 0, 5) };
