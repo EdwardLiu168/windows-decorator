@@ -11,7 +11,7 @@ public sealed class AppSettings
     public bool LyricOnIsland { get; set; } = true;
     public string IslandColor { get; set; } = "#1A1A20";
     public double IslandOpacity { get; set; } = 0.95;
-    public bool LiquidGlass { get; set; } = true;
+    public bool LiquidGlass { get; set; } = false;
     public string? DeepSeekKeyProtected { get; set; }
     public List<BalanceSample> BalanceHistory { get; set; } = new();
     public List<string> LikedSongs { get; set; } = new();

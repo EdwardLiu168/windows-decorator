@@ -111,16 +111,8 @@ public partial class MainWindow : Window
     /// </summary>
     private void UpdateWindowRegion()
     {
-        try
-        {
-            // DWM 亚克力不理会窗口区域裁剪，只能把窗口本身缩到胶囊大小，
-            // 这样模糊矩形与胶囊重合，周围不再有雾。
-            Width = Capsule.Width;
-            Height = Capsule.Height + Capsule.Margin.Top;
-            Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
-            Top = 0;
-        }
-        catch { }
+        // 窗口固定尺寸不随动画缩放，避免每帧改窗口大小造成卡顿；
+        // 亚克力已默认关闭，液态玻璃只用渐变+色散+高光，GPU 合成满帧。
     }
 
 
@@ -128,7 +120,7 @@ public partial class MainWindow : Window
     {
         Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
         Top = 0;
-        EnableAcrylicBlur(_settings.Settings.LiquidGlass);
+        EnableAcrylicBlur(false);
         Capsule.SizeChanged += (_, _) => UpdateWindowRegion();
         Dispatcher.BeginInvoke(new Action(UpdateWindowRegion),
             System.Windows.Threading.DispatcherPriority.Loaded);
@@ -341,7 +333,7 @@ public partial class MainWindow : Window
     {
         if (_settings is null || LiquidGlassCheck is null) return;
         _settings.Settings.LiquidGlass = LiquidGlassCheck.IsChecked == true;
-        EnableAcrylicBlur(_settings.Settings.LiquidGlass);
+        EnableAcrylicBlur(false);
         UpdateWindowRegion();
         ApplyIslandColor(_settings.Settings.IslandColor,
             _settings.Settings.IslandOpacity);
