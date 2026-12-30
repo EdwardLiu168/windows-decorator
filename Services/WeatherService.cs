@@ -3,64 +3,117 @@ using System.Text.Json;
 
 namespace WindowsDecorator.Services;
 
-public sealed record WeatherInfo(string City, double TempC, string Description, double FeelsLikeC, string Icon);
+public sealed record HourForecast(string Time, string Icon, string IconColor, double TempC);
+public sealed record DayForecast(string Day, string Icon, string IconColor, string Description,
+    double MinC, double MaxC);
 
-/// <summary>天气：Open-Meteo 免费接口，无需 Key。默认武汉，后续做成可配置城市。</summary>
+public sealed record WeatherInfo(
+    string City, double TempC, string Description, double FeelsLikeC,
+    string Icon, string IconColor, int Humidity, double WindKmh, string WindDirection,
+    List<HourForecast> Hourly, List<DayForecast> Daily);
+
 public sealed class WeatherService
 {
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(10) };
-
-    // TODO: 城市做成设置项，支持定位与搜索
+    private const string City = "武汉";
     private const double Lat = 30.5928;
     private const double Lon = 114.3055;
-    private const string City = "武汉";
 
     public async Task<WeatherInfo?> GetAsync()
     {
         try
         {
-            var url = $"https://api.open-meteo.com/v1/forecast?latitude={Lat}&longitude={Lon}" +
-                      "&current=temperature_2m,apparent_temperature,weather_code&timezone=Asia%2FShanghai";
+            var url = "https://api.open-meteo.com/v1/forecast" +
+                      $"?latitude={Lat}&longitude={Lon}" +
+                      "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m" +
+                      "&hourly=temperature_2m,weather_code" +
+                      "&daily=weather_code,temperature_2m_max,temperature_2m_min" +
+                      "&timezone=Asia%2FShanghai&forecast_days=5";
             var json = await Http.GetStringAsync(url);
             using var doc = JsonDocument.Parse(json);
-            var current = doc.RootElement.GetProperty("current");
-            var temp = current.GetProperty("temperature_2m").GetDouble();
-            var feels = current.GetProperty("apparent_temperature").GetDouble();
+            var root = doc.RootElement;
+            var current = root.GetProperty("current");
             var code = current.GetProperty("weather_code").GetInt32();
-            return new WeatherInfo(City, temp, Describe(code), feels, Icon(code));
+            var (icon, color) = IconFor(code);
+
+            var hourly = new List<HourForecast>();
+            var hTimes = root.GetProperty("hourly").GetProperty("time");
+            var hTemps = root.GetProperty("hourly").GetProperty("temperature_2m");
+            var hCodes = root.GetProperty("hourly").GetProperty("weather_code");
+            for (var i = 0; i < hTimes.GetArrayLength() && hourly.Count < 8; i++)
+            {
+                var t = DateTime.Parse(hTimes[i].GetString()!);
+                if (t < DateTime.Now.AddHours(-1)) continue;
+                var (hi, hc) = IconFor(hCodes[i].GetInt32());
+                hourly.Add(new HourForecast($"{t.Hour}:00", hi, hc, hTemps[i].GetDouble()));
+            }
+
+            var daily = new List<DayForecast>();
+            var dTimes = root.GetProperty("daily").GetProperty("time");
+            var dCodes = root.GetProperty("daily").GetProperty("weather_code");
+            var dMax = root.GetProperty("daily").GetProperty("temperature_2m_max");
+            var dMin = root.GetProperty("daily").GetProperty("temperature_2m_min");
+            string[] week = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
+            for (var i = 0; i < dTimes.GetArrayLength(); i++)
+            {
+                var d = DateTime.Parse(dTimes[i].GetString()!);
+                var c = dCodes[i].GetInt32();
+                var (di, dc) = IconFor(c);
+                daily.Add(new DayForecast(
+                    i == 0 ? "今天" : week[(int)d.DayOfWeek], di, dc, Describe(c),
+                    dMin[i].GetDouble(), dMax[i].GetDouble()));
+            }
+
+            return new WeatherInfo(
+                City,
+                current.GetProperty("temperature_2m").GetDouble(),
+                Describe(code),
+                current.GetProperty("apparent_temperature").GetDouble(),
+                icon, color,
+                current.GetProperty("relative_humidity_2m").GetInt32(),
+                current.GetProperty("wind_speed_10m").GetDouble(),
+                WindDir(current.GetProperty("wind_direction_10m").GetDouble()),
+                hourly, daily);
         }
-        catch
-        {
-            return null;
-        }
+        catch { return null; }
     }
 
-    private static string Icon(int code) => code switch
+    public static (string Icon, string Color) IconFor(int code) => code switch
     {
-        0 => "☀️",
-        1 or 2 => "⛅",
-        3 => "☁️",
-        45 or 48 => "🌫️",
-        51 or 53 or 55 => "🌦️",
-        61 or 63 or 65 => "🌧️",
-        66 or 67 => "🌧️",
-        71 or 73 or 75 or 77 => "❄️",
-        80 or 81 or 82 => "🌦️",
-        85 or 86 => "🌨️",
-        95 or 96 or 99 => "⛈️",
-        _ => "🌤️",
+        0 => ("☀", "#FFC53D"),
+        1 or 2 => ("⛅", "#FFD166"),
+        3 => ("☁", "#B8C5D6"),
+        45 or 48 => ("≋", "#A8B8C8"),
+        51 or 53 or 55 => ("☂", "#7DD3FC"),
+        61 or 63 or 65 or 66 or 67 => ("☂", "#38BDF8"),
+        71 or 73 or 75 or 77 or 85 or 86 => ("❄", "#E0F2FE"),
+        80 or 81 or 82 => ("☂", "#38BDF8"),
+        95 or 96 or 99 => ("⚡", "#FACC15"),
+        _ => ("☀", "#FFC53D"),
     };
+
+    private static string WindDir(double deg)
+    {
+        string[] dirs = { "北风", "东北风", "东风", "东南风", "南风", "西南风", "西风", "西北风" };
+        return dirs[(int)Math.Round(deg / 45) % 8];
+    }
 
     private static string Describe(int code) => code switch
     {
         0 => "晴",
-        1 or 2 => "多云",
+        1 => "晴间多云",
+        2 => "多云",
         3 => "阴",
         45 or 48 => "雾",
         51 or 53 or 55 => "毛毛雨",
-        61 or 63 or 65 => "雨",
+        61 => "小雨",
+        63 => "中雨",
+        65 => "大雨",
         66 or 67 => "冻雨",
-        71 or 73 or 75 or 77 => "雪",
+        71 => "小雪",
+        73 => "中雪",
+        75 => "大雪",
+        77 => "雪粒",
         80 or 81 or 82 => "阵雨",
         85 or 86 => "阵雪",
         95 => "雷阵雨",
