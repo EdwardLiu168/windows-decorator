@@ -368,12 +368,16 @@ public partial class MainWindow : Window
     }
 
     private string _coverCacheKey = "";
+    private int _coverHash;
     private void UpdateCover(MediaInfo media)
     {
         if (media.CoverBytes is null) return;
         var key = media.Title + "|" + media.Artist;
-        if (key == _coverCacheKey && CoverImage.Source is not null) return;
+        var hash = media.CoverBytes.Length;
+        if (key == _coverCacheKey && hash == _coverHash &&
+            CoverImage.Source is not null) return;
         _coverCacheKey = key;
+        _coverHash = hash;
         try
         {
             var image = new BitmapImage();
@@ -987,9 +991,7 @@ public partial class MainWindow : Window
         _clockBaseTime = DateTime.Now;
         // QQ音乐系统拖进度假成功：先试 UI 自动化设进度条，不行再方向键
         var ok = _media.AppName == "QQ音乐"
-            ? await Task.Run(() =>
-                _mediaService.TrySeekByClickingProgressBar(ratio) ||
-                _mediaService.TrySeekViaUiAutomation(ratio))
+            ? false // 走下面的 Ctrl+方向键（QQ默认快进快捷键）
             : await _mediaService.SeekAsync(target);
         if (!ok)
         {

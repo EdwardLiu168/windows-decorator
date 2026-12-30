@@ -13,6 +13,7 @@ public sealed class MediaService
 {
     private GlobalSystemMediaTransportControlsSession? _session;
     private string _coverKey = "";
+    private DateTime _coverKeyChangedAt = DateTime.MinValue;
     private byte[]? _coverBytes;
 
     private async Task<GlobalSystemMediaTransportControlsSession?> GetSessionAsync()
@@ -50,7 +51,16 @@ public sealed class MediaService
             if (key != _coverKey)
             {
                 _coverKey = key;
+                _coverKeyChangedAt = DateTime.Now;
                 _coverBytes = await ReadCoverAsync(props.Thumbnail);
+            }
+            else if (DateTime.Now - _coverKeyChangedAt < TimeSpan.FromSeconds(8))
+            {
+                // 切歌瞬间封面缩略图常是上一首或为空，8 秒内反复重读直到更新
+                var fresh = await ReadCoverAsync(props.Thumbnail);
+                if (fresh is not null && fresh.Length > 0 &&
+                    (_coverBytes is null || !fresh.SequenceEqual(_coverBytes)))
+                    _coverBytes = fresh;
             }
 
             return new MediaInfo(
@@ -261,12 +271,15 @@ public sealed class MediaService
             var previous = GetForegroundWindow();
             SetForegroundWindow(proc.MainWindowHandle);
             System.Threading.Thread.Sleep(120);
+            // QQ音乐快进/快退默认快捷键是 Ctrl+方向键，不是裸方向键
+            keybd_event(0x11, 0, 0, IntPtr.Zero); // Ctrl down
             for (var i = 0; i < steps; i++)
             {
                 keybd_event(vk, 0, 0, IntPtr.Zero);
                 keybd_event(vk, 0, 2, IntPtr.Zero);
-                System.Threading.Thread.Sleep(30);
+                System.Threading.Thread.Sleep(40);
             }
+            keybd_event(0x11, 0, 2, IntPtr.Zero); // Ctrl up
             System.Threading.Thread.Sleep(80);
             if (previous != IntPtr.Zero) SetForegroundWindow(previous);
         }
