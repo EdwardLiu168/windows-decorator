@@ -134,21 +134,21 @@
                                 <Button x:Name="ShuffleButton" Content="&#xE8B1;"
                                         Style="{StaticResource SmallToggle}" ToolTip="随机播放"
                                         Click="Shuffle_Click"
-                                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                       />
                                 <Button Content="&#xE892;" Style="{StaticResource CircleButton}"
                                         Margin="10,0,0,0" Click="Previous_Click"
-                                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                       />
                                 <Button x:Name="PlayPauseButton" Content="&#xE768;"
                                         Style="{StaticResource CircleButtonPrimary}" Margin="14,0"
                                         Click="PlayPause_Click"
-                                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                       />
                                 <Button Content="&#xE893;" Style="{StaticResource CircleButton}"
                                         Margin="0,0,10,0" Click="Next_Click"
-                                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                       />
                                 <Button x:Name="RepeatButton" Content="&#xE8EE;"
                                         Style="{StaticResource SmallToggle}" ToolTip="循环模式"
                                         Click="Repeat_Click"
-                                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                       />
                             </StackPanel>
                             <TextBlock x:Name="MediaAppText" Text="" Foreground="#66FFFFFF"
                                        FontSize="11" HorizontalAlignment="Center" Margin="0,8,0,0"/>
@@ -240,11 +240,11 @@
                                     <PasswordBox x:Name="AiKeyBox" Grid.Column="0" Height="34"
                                                  Background="#2EFFFFFF" Foreground="White"
                                                  BorderThickness="0" Padding="10,6"
-                                                 PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                                />
                                     <Button Grid.Column="1" Content="保存并查询" Margin="10,0,0,0"
                                             Padding="16,6" Background="#3B82F6" Foreground="White"
                                             BorderThickness="0" Cursor="Hand" Click="SaveAiKey_Click"
-                                            PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                           />
                                 </Grid>
                                 <TextBlock Text="还没有 Key？点这里去 DeepSeek 开放平台创建"
                                            Foreground="#7DD3FC" FontSize="12" Margin="0,10,0,0"
@@ -263,15 +263,15 @@
                                 <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
                                     <RadioButton x:Name="CoverSideRadio" Content="歌名左侧" Foreground="White"
                                                  Margin="0,0,18,0" Checked="CoverMode_Checked"
-                                                 PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                                />
                                     <RadioButton x:Name="CoverBgRadio" Content="播放器背景（淡化）"
                                                  Foreground="White" Checked="CoverMode_Checked"
-                                                 PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                                />
                                 </StackPanel>
                                 <CheckBox x:Name="LyricOnIslandCheck" Content="把歌词显示到小岛上"
                                           Foreground="White" Margin="0,12,0,0"
                                           Checked="LyricOnIsland_Changed" Unchecked="LyricOnIsland_Changed"
-                                          PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                         />
 
                                 <TextBlock Text="外观" Style="{StaticResource Label}" Margin="0,20,0,8"/>
                                 <TextBlock Text="岛的颜色" Foreground="White" FontSize="13"/>
@@ -284,16 +284,16 @@
                                     <TextBox x:Name="CustomColorBox" Grid.Column="0" Height="32"
                                              Text="#1A1A20" Background="#2EFFFFFF" Foreground="White"
                                              BorderThickness="0" Padding="10,5"
-                                             PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                            />
                                     <Button Grid.Column="1" Content="应用颜色" Margin="10,0,0,0"
                                             Padding="14,5" Background="#3B82F6" Foreground="White"
                                             BorderThickness="0" Cursor="Hand" Click="ApplyColor_Click"
-                                            PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                           />
                                 </Grid>
                                 <TextBlock Text="透明度" Foreground="White" FontSize="13" Margin="0,14,0,0"/>
                                 <Slider x:Name="OpacitySlider" Minimum="0.4" Maximum="1" Value="0.95"
                                         Margin="0,6,0,0" ValueChanged="OpacitySlider_Changed"
-                                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                                       />
 
                                 <TextBlock Text="AI 账户" Style="{StaticResource Label}" Margin="0,20,0,8"/>
                                 <TextBlock Text="DeepSeek API Key 在「DeepSeek」页面里配置，密文保存在本地。"
@@ -311,12 +311,12 @@
                 <Button x:Name="BackButton" Content="&#xE72B;" Style="{StaticResource SmallToggle}"
                         HorizontalAlignment="Left" VerticalAlignment="Top" Margin="10,8,0,0"
                         Visibility="Collapsed" Click="Back_Click"
-                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                       />
                 <!-- 设置齿轮（展开时右下角） -->
                 <Button x:Name="SettingsButton" Content="&#xE713;" Style="{StaticResource SmallToggle}"
                         HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,12,10"
                         Visibility="Collapsed" Click="Settings_Click"
-                        PreviewMouseLeftButtonUp="Button_PreviewMouseLeftButtonUp"/>
+                       />
             </Grid>
         </Border>
     </Grid>
