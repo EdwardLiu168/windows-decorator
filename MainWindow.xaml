@@ -72,26 +72,26 @@
                     <RowDefinition Height="*"/>
                 </Grid.RowDefinitions>
 
-                <!-- 收起状态：只展示最基础信息 -->
+                <!-- 收起状态：左天气 / 中时间 / 右音乐 -->
                 <Grid Grid.Row="0" Height="24">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Ellipse Width="8" Height="8" Fill="#4ADE80" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="ClockText" Text="--:--" Foreground="White"
-                                   FontSize="14" FontWeight="SemiBold" Margin="8,0,0,0"
+                        <TextBlock x:Name="WeatherIconText" Text="🌤️" FontSize="15"
+                                   VerticalAlignment="Center"/>
+                        <TextBlock x:Name="WeatherCapsuleText" Text="--°C" Foreground="White"
+                                   FontSize="13" FontWeight="SemiBold" Margin="6,0,0,0"
                                    VerticalAlignment="Center"/>
                     </StackPanel>
-                    <TextBlock x:Name="CapsuleCenterText" Grid.Column="1" Text="Windows Decorator"
-                               Foreground="#CCFFFFFF" FontSize="13"
-                               HorizontalAlignment="Center" VerticalAlignment="Center"
-                               TextTrimming="CharacterEllipsis" Margin="12,0"/>
-                    <TextBlock x:Name="CapsuleRightText" Grid.Column="2" Text=""
-                               Foreground="#99FFFFFF" FontSize="12"
-                               VerticalAlignment="Center"/>
+                    <TextBlock x:Name="ClockText" Grid.Column="1" Text="--:--" Foreground="White"
+                               FontSize="15" FontWeight="SemiBold"
+                               HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <TextBlock x:Name="MusicNoteText" Grid.Column="2" Text="🎵" FontSize="14"
+                               HorizontalAlignment="Right" VerticalAlignment="Center"
+                               Visibility="Collapsed"/>
                 </Grid>
 
                 <!-- 展开状态：详细信息 -->
