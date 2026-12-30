@@ -605,6 +605,8 @@ public partial class MainWindow : Window
         var node = e.OriginalSource as DependencyObject;
         while (node is not null && node != Capsule)
         {
+            if (node is FrameworkElement { Name: "ProgressTrack" or "ProgressFill" })
+                return;
             if (node is System.Windows.Controls.Primitives.ButtonBase
                 or System.Windows.Controls.Primitives.TextBoxBase
                 or Slider or PasswordBox)
@@ -620,6 +622,9 @@ public partial class MainWindow : Window
         _expanded = expanded;
         if (expanded)
         {
+            CapsuleLyricText.Visibility = Visibility.Collapsed;
+            WeatherCapsuleText.Visibility = Visibility.Visible;
+            InnerGrid.Margin = new Thickness(18, 10, 18, 12);
             ExpandedPanel.Visibility = Visibility.Visible;
             ShowPage("main");
             AnimateTo(ExpandedWidth, MainHeight, 36, 8, 1);
@@ -648,6 +653,14 @@ public partial class MainWindow : Window
             _displayMode == 1 || (_expanded && _page != "main")
                 ? Visibility.Collapsed : Visibility.Visible;
         CapsuleLyricText.Visibility = wantLyric ? Visibility.Visible : Visibility.Collapsed;
+        InnerGrid.Margin = _displayMode == 1
+            ? new Thickness(8, 2, 8, 2)
+            : new Thickness(18, 10, 18, 12);
+        if (_displayMode == 1)
+        {
+            MusicNoteText.Visibility = Visibility.Collapsed;
+            CapsuleLyricText.Visibility = Visibility.Collapsed;
+        }
         CapsuleLyricText.Text = wantLyric ? _currentLyric : "";
         ClockText.Margin = new Thickness(wantLyric ? 8 : 14, 0, wantLyric ? 12 : 14, 0);
 
@@ -863,7 +876,15 @@ public partial class MainWindow : Window
         var target = TimeSpan.FromSeconds(_media.Duration.TotalSeconds * ratio);
         _clockBasePosition = target;
         _clockBaseTime = DateTime.Now;
-        await _mediaService.SeekAsync(target);
+        var ok = await _mediaService.SeekAsync(target);
+        if (!ok)
+        {
+            // 当前 App 不支持外部拖进度时给出明确反馈，而不是没反应
+            PositionText.Text = "不支持拖动";
+            PositionText.Foreground = Brush("#FB7185");
+            await Task.Delay(1200);
+            PositionText.Foreground = Brush("#99FFFFFF");
+        }
         await Task.Delay(300);
         await RefreshFastAsync();
     }
