@@ -171,8 +171,9 @@ public sealed class LyricService
             {
                 var ms = m.Groups[3].Success
                     ? int.Parse(m.Groups[3].Value.PadRight(3, '0')[..3]) : 0;
-                result.Add((new TimeSpan(0, int.Parse(m.Groups[1].Value),
-                    int.Parse(m.Groups[2].Value), 0, ms), text));
+                // TimeSpan(days, hours, minutes, seconds, ms) —— 分秒位置不能写错
+                result.Add((new TimeSpan(0, 0, int.Parse(m.Groups[1].Value),
+                    int.Parse(m.Groups[2].Value), ms), text));
             }
         }
         return result.OrderBy(x => x.Item1).ToList();
