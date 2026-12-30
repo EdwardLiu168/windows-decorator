@@ -42,6 +42,7 @@ public partial class MainWindow : Window
     private string _clockSongKey = "";
     private TimeSpan _clockBasePosition;
     private DateTime _clockBaseTime = DateTime.Now;
+    private TimeSpan _lastReportedPosition = TimeSpan.FromSeconds(-999);
 
     // 逐帧动画
     private bool _animating;
@@ -85,6 +86,28 @@ public partial class MainWindow : Window
         var slow = new DispatcherTimer { Interval = TimeSpan.FromMinutes(15) };
         slow.Tick += async (_, _) => await RefreshSlowAsync();
         slow.Start();
+
+        var lyricTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        lyricTimer.Tick += async (_, _) =>
+        {
+            if (_media is not { IsPlaying: true }) return;
+            var pos = _clockBasePosition + (DateTime.Now - _clockBaseTime);
+            _currentLyric = await _lyricService.GetCurrentLineAsync(
+                _media.Title, _media.Artist, pos);
+            if (_currentLyric is not null)
+            {
+                LyricText.Text = _currentLyric;
+                if (!_expanded && _lyricMode) CapsuleLyricText.Text = _currentLyric;
+            }
+            if (!_draggingProgress && _media.Duration.TotalSeconds > 0 &&
+                ProgressTrack.ActualWidth > 0)
+            {
+                ProgressFill.Width = ProgressTrack.ActualWidth *
+                    Math.Clamp(pos.TotalSeconds / _media.Duration.TotalSeconds, 0, 1);
+                PositionText.Text = pos.ToString(@"mm\:ss");
+            }
+        };
+        lyricTimer.Start();
 
         var modeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(600) };
         modeTimer.Tick += (_, _) => CheckDisplayMode();
@@ -230,14 +253,20 @@ public partial class MainWindow : Window
             // 用本地时钟推算进度，App 报告进度跳变时再校准，保证歌词逐行切换
             var songKey = _media.Title + "|" + _media.Artist;
             var estimated = _clockBasePosition + (DateTime.Now - _clockBaseTime);
+            // 只有 App 报告的进度真的跳变（拖动/切歌）才校准；
+            // 若 App 进度冻结不动，绝不把本地时钟拉回去，否则歌词永远卡住
+            var reportedJumped =
+                Math.Abs((_media.Position - _lastReportedPosition).TotalSeconds) > 1.5;
             if (songKey != _clockSongKey || !_media.IsPlaying ||
-                Math.Abs((_media.Position - estimated).TotalSeconds) > 3)
+                (reportedJumped &&
+                 Math.Abs((_media.Position - estimated).TotalSeconds) > 3))
             {
                 _clockSongKey = songKey;
                 _clockBasePosition = _media.Position;
                 _clockBaseTime = DateTime.Now;
                 estimated = _media.Position;
             }
+            _lastReportedPosition = _media.Position;
             var displayPosition = _media.IsPlaying ? estimated : _media.Position;
             _media = _media with { Position = displayPosition };
             _currentLyric = await _lyricService.GetCurrentLineAsync(
@@ -879,11 +908,11 @@ public partial class MainWindow : Window
         var ok = await _mediaService.SeekAsync(target);
         if (!ok)
         {
-            // 当前 App 不支持外部拖进度时给出明确反馈，而不是没反应
-            PositionText.Text = "不支持拖动";
-            PositionText.Foreground = Brush("#FB7185");
-            await Task.Delay(1200);
-            PositionText.Foreground = Brush("#99FFFFFF");
+            // QQ音乐不支持系统拖进度：给它的窗口发左右方向键快进/快退（每次约5秒）
+            var delta = (target - _media.Position).TotalSeconds;
+            var steps = (int)Math.Round(Math.Abs(delta) / 5.0);
+            if (steps > 0 && steps <= 80)
+                _mediaService.SendArrowSeek(delta > 0, steps);
         }
         await Task.Delay(300);
         await RefreshFastAsync();
