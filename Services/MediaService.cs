@@ -148,6 +148,12 @@ public sealed class MediaService
     }
 
     [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    [DllImport("user32.dll")]
     private static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     public void SendArrowSeek(bool forward, int steps)
@@ -159,12 +165,19 @@ public sealed class MediaService
                 ?? System.Diagnostics.Process.GetProcessesByName("cloudmusic")
                     .FirstOrDefault(p => p.MainWindowHandle != IntPtr.Zero);
             if (proc is null) return;
-            var vk = forward ? 0x27 : 0x25; // VK_RIGHT / VK_LEFT
+            var vk = (byte)(forward ? 0x27 : 0x25); // VK_RIGHT / VK_LEFT
+            // QQ音乐只认焦点窗口的方向键：短暂切到它、发键、再切回来
+            var previous = GetForegroundWindow();
+            SetForegroundWindow(proc.MainWindowHandle);
+            System.Threading.Thread.Sleep(120);
             for (var i = 0; i < steps; i++)
             {
-                PostMessage(proc.MainWindowHandle, 0x0100, vk, IntPtr.Zero);
-                PostMessage(proc.MainWindowHandle, 0x0101, vk, IntPtr.Zero);
+                keybd_event(vk, 0, 0, IntPtr.Zero);
+                keybd_event(vk, 0, 2, IntPtr.Zero);
+                System.Threading.Thread.Sleep(30);
             }
+            System.Threading.Thread.Sleep(80);
+            if (previous != IntPtr.Zero) SetForegroundWindow(previous);
         }
         catch { }
     }
