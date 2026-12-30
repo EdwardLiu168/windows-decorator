@@ -14,13 +14,15 @@ public sealed class LyricService
     private string _cacheKey = "";
     private List<(TimeSpan Time, string Text)> _lines = new();
     private bool _fetching;
+    private DateTime _lastFailTime = DateTime.MinValue;
     public int LastLineCount { get; private set; }
     public string LastSource { get; private set; } = "无";
 
     public async Task<string?> GetCurrentLineAsync(string title, string artist, TimeSpan position)
     {
         var key = title + "|" + artist;
-        if (key != _cacheKey && !_fetching)
+        if (key != _cacheKey && !_fetching &&
+            DateTime.Now - _lastFailTime > TimeSpan.FromSeconds(20))
         {
             _fetching = true;
             try
