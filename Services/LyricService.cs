@@ -57,7 +57,17 @@ public sealed class LyricService
             var songs = doc.RootElement.GetProperty("data")
                 .GetProperty("song").GetProperty("itemlist");
             if (songs.GetArrayLength() == 0) return null;
-            var mid = songs[0].GetProperty("mid").GetString();
+            string? mid = null;
+            foreach (var song in songs.EnumerateArray())
+            {
+                var name = song.GetProperty("name").GetString() ?? "";
+                if (name.Contains(title) || title.Contains(name))
+                {
+                    mid = song.GetProperty("mid").GetString();
+                    break;
+                }
+            }
+            mid ??= songs[0].GetProperty("mid").GetString();
             if (string.IsNullOrEmpty(mid)) return null;
 
             var lyricUrl = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg" +
@@ -141,6 +151,8 @@ public sealed class LyricService
             if (matches.Count == 0) continue;
             var text = Regex.Replace(line, @"\[[^\]]*\]", "").Trim();
             if (text.Length == 0) continue;
+            if (Regex.IsMatch(text, @"^(词|曲|编曲|制作人|混音|母带|录音|和声|吉他|贝斯|鼓|弦乐|OP|SP)[：:]"))
+                continue;
             foreach (Match m in matches)
             {
                 var ms = m.Groups[3].Success
