@@ -62,6 +62,8 @@ public partial class MainWindow : Window
         Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
         Top = 0;
         InstallMouseHook();
+        DeepSeekCardIcon.Source = IconFromBase64(IconAssets.Deepseek);
+        DeepSeekPageIcon.Source = IconFromBase64(IconAssets.Deepseek);
         ApplySettingsToUi();
         _systemMonitor.GetCpuPercent();
 
@@ -143,7 +145,6 @@ public partial class MainWindow : Window
                 ApplyIslandColor(hex, _settings.Settings.IslandOpacity);
                 _settings.Save();
             };
-            btn.PreviewMouseLeftButtonUp += Button_PreviewMouseLeftButtonUp;
             ColorPresetsPanel.Children.Add(btn);
         }
     }
@@ -271,17 +272,20 @@ public partial class MainWindow : Window
 
     private void UpdateAppBadge(string appName)
     {
-        (string text, string color)? badge = appName switch
+        var asset = appName switch
         {
-            "QQ音乐" => ("QQ", "#31C27C"),
-            "网易云音乐" => ("网易云", "#E60026"),
-            "酷狗音乐" => ("酷狗", "#2CA2F9"),
-            "Spotify" => ("S", "#1DB954"),
+            "QQ音乐" => "qqmusic.png",
+            "网易云音乐" => "netease.png",
+            "酷狗音乐" => "kugou.png",
             _ => null,
         };
-        if (badge is null) { AppBadge.Visibility = Visibility.Collapsed; return; }
-        AppBadgeText.Text = badge.Value.text;
-        AppBadge.Background = Brush(badge.Value.color);
+        if (asset is null) { AppBadge.Visibility = Visibility.Collapsed; return; }
+        AppBadge.Source = IconFromBase64(asset switch
+        {
+            "qqmusic.png" => IconAssets.Qqmusic,
+            "netease.png" => IconAssets.Netease,
+            _ => IconAssets.Kugou,
+        });
         AppBadge.Visibility = Visibility.Visible;
     }
 
@@ -473,6 +477,18 @@ public partial class MainWindow : Window
         return tb;
     }
 
+    private static BitmapImage IconFromBase64(string base64)
+    {
+        var image = new BitmapImage();
+        using var ms = new MemoryStream(Convert.FromBase64String(base64));
+        image.BeginInit();
+        image.CacheOption = BitmapCacheOption.OnLoad;
+        image.StreamSource = ms;
+        image.EndInit();
+        image.Freeze();
+        return image;
+    }
+
     private static SolidColorBrush Brush(string hex) =>
         new((Color)ColorConverter.ConvertFromString(hex));
 
@@ -486,6 +502,11 @@ public partial class MainWindow : Window
         AiPage.Visibility = page == "ai" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = page == "settings" ? Visibility.Visible : Visibility.Collapsed;
         BackButton.Visibility = page == "main" ? Visibility.Collapsed : Visibility.Visible;
+        // 子页面时隐藏左上角天气，给返回箭头让位，避免重叠冲突
+        WeatherIconText.Visibility = page == "main" && _displayMode == 0
+            ? Visibility.Visible : Visibility.Collapsed;
+        WeatherCapsuleText.Visibility = page == "main" && _displayMode == 0 && !_lyricMode
+            ? Visibility.Visible : Visibility.Collapsed;
         SettingsButton.Visibility = page == "main" ? Visibility.Visible : Visibility.Collapsed;
         if (page == "resource") RefreshResourcePage();
         if (_expanded)
@@ -530,6 +551,16 @@ public partial class MainWindow : Window
     private void Capsule_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (_displayMode == 2) return;
+        // 点在按钮/输入框/滑杆等交互控件上时不切换展开，让控件自己响应
+        var node = e.OriginalSource as DependencyObject;
+        while (node is not null && node != Capsule)
+        {
+            if (node is System.Windows.Controls.Primitives.ButtonBase
+                or System.Windows.Controls.Primitives.TextBoxBase
+                or Slider or PasswordBox)
+                return;
+            node = VisualTreeHelper.GetParent(node);
+        }
         SetExpanded(!_expanded);
     }
 
@@ -559,8 +590,11 @@ public partial class MainWindow : Window
 
         // 歌词模式：天气文字淡出只留图标，时间靠拢图标，歌词在中间展开
         WeatherCapsuleText.Visibility =
-            wantLyric || _displayMode == 1 ? Visibility.Collapsed : Visibility.Visible;
-        WeatherIconText.Visibility = _displayMode == 1 ? Visibility.Collapsed : Visibility.Visible;
+            wantLyric || _displayMode == 1 || (_expanded && _page != "main")
+                ? Visibility.Collapsed : Visibility.Visible;
+        WeatherIconText.Visibility =
+            _displayMode == 1 || (_expanded && _page != "main")
+                ? Visibility.Collapsed : Visibility.Visible;
         CapsuleLyricText.Visibility = wantLyric ? Visibility.Visible : Visibility.Collapsed;
         CapsuleLyricText.Text = wantLyric ? _currentLyric : "";
         ClockText.Margin = new Thickness(wantLyric ? 8 : 14, 0, wantLyric ? 12 : 14, 0);
