@@ -50,6 +50,8 @@ public partial class MainWindow : Window
     private double _toW, _toH, _toR, _toTop, _toOpacity;
     private readonly Stopwatch _animClock = new();
     private double _animDuration = 460;
+    private double _springX, _springV;
+    private TimeSpan _lastFrameTime;
 
     public MainWindow()
     {
@@ -813,6 +815,11 @@ public partial class MainWindow : Window
         _fromOpacity = Capsule.Opacity;
         _toW = w; _toH = h; _toR = r; _toTop = top; _toOpacity = opacity;
         _animDuration = 460;
+        _springX = 0;
+        _springV = 0;
+        _lastFrameTime = TimeSpan.Zero;
+        // 动画期间把展开内容缓存成位图，避免每帧重新布局整棵视觉树
+        ExpandedPanel.CacheMode = new BitmapCache(1.0);
         if (!_animating)
         {
             _animating = true;
@@ -823,28 +830,39 @@ public partial class MainWindow : Window
 
     private void OnRenderingFrame(object? sender, EventArgs e)
     {
-        var t = Math.Min(1.0, _animClock.Elapsed.TotalMilliseconds / _animDuration);
-        // 收起时回弹更克制，避免最后一帧文字被截断
-        var expanding = _toW > _fromW || _toH > _fromH;
-        var p = EaseOutBack(t, expanding ? 1.1 : 0.45);
+        // 阻尼弹簧物理：苹果灵动岛同款手感，快速扩散、末端自然回弹收稳
+        var now = (e as RenderingEventArgs)?.RenderingTime ?? _animClock.Elapsed;
+        var dt = _lastFrameTime == TimeSpan.Zero
+            ? 1.0 / 60
+            : Math.Clamp((now - _lastFrameTime).TotalSeconds, 0.001, 0.05);
+        _lastFrameTime = now;
+
+        const double stiffness = 210;
+        const double damping = 24; // 略欠阻尼：一次轻微过冲后收稳
+        var force = stiffness * (1 - _springX) - damping * _springV;
+        _springV += force * dt;
+        _springX += _springV * dt;
+        var p = _springX;
+        var t = Math.Clamp(p, 0, 1);
 
         Capsule.Width = Lerp(_fromW, _toW, p);
         Capsule.Height = Lerp(_fromH, _toH, p);
         Capsule.CornerRadius = new CornerRadius(Math.Max(0, Lerp(_fromR, _toR, p)));
         Capsule.Margin = new Thickness(0, Lerp(_fromTop, _toTop, p), 0, 0);
-        Capsule.Opacity = Math.Clamp(Lerp(_fromOpacity, _toOpacity, EaseOutCubic(t)), 0, 1);
+        Capsule.Opacity = Math.Clamp(Lerp(_fromOpacity, _toOpacity, t), 0, 1);
 
-        var contentP = Math.Clamp((t - 0.12) / 0.88, 0, 1);
+        var contentP = Math.Clamp((t - 0.1) / 0.9, 0, 1);
         ExpandedPanel.Opacity = _expanded ? contentP : 1 - contentP;
         var scale = _expanded ? Lerp(0.96, 1.0, EaseOutCubic(contentP))
                               : Lerp(1.0, 0.96, EaseOutCubic(contentP));
         ExpandedScale.ScaleX = scale;
         ExpandedScale.ScaleY = scale;
 
-        if (t >= 1.0)
+        if (Math.Abs(1 - _springX) < 0.001 && Math.Abs(_springV) < 0.01)
         {
             CompositionTarget.Rendering -= OnRenderingFrame;
             _animating = false;
+            ExpandedPanel.CacheMode = null;
             Capsule.Width = _toW; Capsule.Height = _toH;
             Capsule.CornerRadius = new CornerRadius(_toR);
             Capsule.Margin = new Thickness(0, _toTop, 0, 0);
