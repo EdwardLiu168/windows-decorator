@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -34,16 +35,80 @@ public partial class MainWindow : Window
     private readonly Stopwatch _animClock = new();
     private const double AnimDurationMs = 460;
 
+    // 全局鼠标钩子：点击岛外任意位置自动收起
+    private delegate IntPtr LowLevelMouseProc(int nCode, IntPtr wParam, IntPtr lParam);
+    private LowLevelMouseProc? _mouseProc;
+    private IntPtr _mouseHook = IntPtr.Zero;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelMouseProc lpfn,
+        IntPtr hMod, uint dwThreadId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+    private static extern IntPtr GetModuleHandle(string? lpModuleName);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MouseHookStruct
+    {
+        public int X;
+        public int Y;
+        public uint MouseData;
+        public uint Flags;
+        public uint Time;
+        public IntPtr ExtraInfo;
+    }
+
     public MainWindow()
     {
         InitializeComponent();
         Loaded += OnLoaded;
+        Closing += (_, _) =>
+        {
+            if (_mouseHook != IntPtr.Zero)
+                UnhookWindowsHookEx(_mouseHook);
+        };
+    }
+
+    private void InstallMouseHook()
+    {
+        const int WH_MOUSE_LL = 14;
+        _mouseProc = MouseHookCallback;
+        _mouseHook = SetWindowsHookEx(WH_MOUSE_LL, _mouseProc, GetModuleHandle(null), 0);
+    }
+
+    private IntPtr MouseHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        const int WM_LBUTTONDOWN = 0x0201;
+        const int WM_RBUTTONDOWN = 0x0204;
+        if (nCode >= 0 && _expanded &&
+            (wParam == WM_LBUTTONDOWN || wParam == WM_RBUTTONDOWN))
+        {
+            var info = Marshal.PtrToStructure<MouseHookStruct>(lParam);
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var capsuleLeft = (Left + (Width - Capsule.Width) / 2) * dpi.DpiScaleX;
+            var capsuleTop = (Top + Capsule.Margin.Top) * dpi.DpiScaleY;
+            var capsuleRight = capsuleLeft + Capsule.Width * dpi.DpiScaleX;
+            var capsuleBottom = capsuleTop + Capsule.Height * dpi.DpiScaleY;
+            var inside = info.X >= capsuleLeft && info.X <= capsuleRight &&
+                         info.Y >= capsuleTop && info.Y <= capsuleBottom;
+            if (!inside)
+                Dispatcher.BeginInvoke(() => SetExpanded(false));
+        }
+        return CallNextHookEx(_mouseHook, nCode, wParam, lParam);
     }
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
         Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
         Top = 0;
+        InstallMouseHook();
         _systemMonitor.GetCpuPercent(); // 预热 CPU 采样
 
         var fastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -124,7 +189,13 @@ public partial class MainWindow : Window
 
     private void Capsule_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        _expanded = !_expanded;
+        SetExpanded(!_expanded);
+    }
+
+    private void SetExpanded(bool expanded)
+    {
+        if (_expanded == expanded) return;
+        _expanded = expanded;
 
         _animFromW = Capsule.Width;
         _animFromH = Capsule.Height;
