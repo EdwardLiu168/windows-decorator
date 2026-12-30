@@ -7,7 +7,7 @@ namespace WindowsDecorator.Services;
 
 public sealed record MediaInfo(
     string Title, string Artist, bool IsPlaying, TimeSpan Position, string AppName,
-    byte[]? CoverBytes, bool? Shuffle, MediaPlaybackAutoRepeatMode? RepeatMode);
+    byte[]? CoverBytes, bool? Shuffle, MediaPlaybackAutoRepeatMode? RepeatMode, TimeSpan Duration);
 
 public sealed class MediaService
 {
@@ -61,7 +61,8 @@ public sealed class MediaService
                 FriendlyAppName(session.SourceAppUserModelId),
                 _coverBytes,
                 playback.IsShuffleActive,
-                playback.AutoRepeatMode);
+                playback.AutoRepeatMode,
+                timeline.EndTime);
         }
         catch { return null; }
     }
@@ -134,6 +135,16 @@ public sealed class MediaService
             return s is not null && await s.TryChangeAutoRepeatModeAsync(next);
         }
         catch { return false; }
+    }
+
+    public async Task SeekAsync(TimeSpan position)
+    {
+        try
+        {
+            var s = await GetSessionAsync();
+            if (s is not null) await s.TryChangePlaybackPositionAsync(position.Ticks);
+        }
+        catch { }
     }
 
     [DllImport("user32.dll")]
