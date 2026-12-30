@@ -137,14 +137,14 @@ public sealed class MediaService
         catch { return false; }
     }
 
-    public async Task SeekAsync(TimeSpan position)
+    public async Task<bool> SeekAsync(TimeSpan position)
     {
         try
         {
             var s = await GetSessionAsync();
-            if (s is not null) await s.TryChangePlaybackPositionAsync(position.Ticks);
+            return s is not null && await s.TryChangePlaybackPositionAsync(position.Ticks);
         }
-        catch { }
+        catch { return false; }
     }
 
     [DllImport("user32.dll")]
