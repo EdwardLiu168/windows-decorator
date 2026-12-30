@@ -113,17 +113,12 @@ public partial class MainWindow : Window
     {
         try
         {
-            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-            if (hwnd == IntPtr.Zero) return;
-            var dpi = VisualTreeHelper.GetDpi(this);
-            var origin = Capsule.TranslatePoint(new Point(0, 0), this);
-            var left = (int)(origin.X * dpi.DpiScaleX);
-            var top = (int)(origin.Y * dpi.DpiScaleY);
-            var right = left + (int)(Capsule.Width * dpi.DpiScaleX);
-            var bottom = top + (int)(Capsule.Height * dpi.DpiScaleY);
-            var diameter = (int)(Capsule.CornerRadius.TopLeft * 2 * dpi.DpiScaleX);
-            var region = CreateRoundRectRgn(left, top, right, bottom, diameter, diameter);
-            SetWindowRgn(hwnd, region, true);
+            // DWM 亚克力不理会窗口区域裁剪，只能把窗口本身缩到胶囊大小，
+            // 这样模糊矩形与胶囊重合，周围不再有雾。
+            Width = Capsule.Width;
+            Height = Capsule.Height + Capsule.Margin.Top;
+            Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
+            Top = 0;
         }
         catch { }
     }
