@@ -40,6 +40,8 @@ public sealed class SettingsService
             if (File.Exists(FilePath))
                 Settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath))
                            ?? new AppSettings();
+                Settings.BalanceHistory ??= new();
+                Settings.LikedSongs ??= new();
         }
         catch { Settings = new AppSettings(); }
     }
@@ -49,8 +51,10 @@ public sealed class SettingsService
         try
         {
             Directory.CreateDirectory(Dir);
-            File.WriteAllText(FilePath,
+            var tmp = FilePath + ".tmp";
+            File.WriteAllText(tmp,
                 JsonSerializer.Serialize(Settings, new JsonSerializerOptions { WriteIndented = true }));
+            File.Move(tmp, FilePath, overwrite: true);
         }
         catch { /* 设置保存失败不打扰用户 */ }
     }
