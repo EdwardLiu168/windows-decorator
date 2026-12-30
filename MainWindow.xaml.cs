@@ -21,7 +21,7 @@ public partial class MainWindow : Window
     private const double LyricWidth = 470;
     private const double CollapsedHeight = 46;
     private const double ExpandedWidth = 520;
-    private const double MainHeight = 335;
+    private const double MainHeight = 285;
     private const double DetailHeight = 405;
     private const double CompactWidth = 110;
     private const double CompactHeight = 30;
@@ -126,7 +126,6 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(new Action(UpdateWindowRegion),
             System.Windows.Threading.DispatcherPriority.Loaded);
         InstallMouseHook();
-        DeepSeekPageIcon.Source = IconFromBase64(IconAssets.Deepseek);
         ApplySettingsToUi();
         // RGB 滑杆事件在界面完全加载后才挂，避免初始化时触发崩溃；初始黑色
         RedSlider.ValueChanged += RgbSlider_Changed;
@@ -190,19 +189,18 @@ public partial class MainWindow : Window
         EventManager.RegisterClassHandler(typeof(Button),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonDownEvent,
-            new MouseButtonEventHandler((sender, _) =>
+
+        MainPage.PreviewMouseWheel += (_, e) =>
+        {
+            e.Handled = true;
+            _scrollTarget = Math.Clamp(_scrollTarget - e.Delta * 0.9,
+                0, MainPage.ScrollableHeight);
+            if (!_scrollAnimating)
             {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
-                    PressScale(b, 0.97);
-            }));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonUpEvent,
-            new MouseButtonEventHandler((sender, _) =>
-            {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
-            }));
+                _scrollAnimating = true;
+                CompositionTarget.Rendering += SmoothScrollStep;
+            }
+        };
 
         await RefreshFastAsync();
         await RefreshSlowAsync();
@@ -212,8 +210,6 @@ public partial class MainWindow : Window
     private void ApplySettingsToUi()
     {
         var s = _settings.Settings;
-        CoverSideRadio.IsChecked = s.CoverMode == "side";
-        CoverBgRadio.IsChecked = s.CoverMode == "background";
         LyricOnIslandCheck.IsChecked = s.LyricOnIsland;
         AutoStartCheck.IsChecked = IsAutoStartEnabled();
         OpacitySlider.Value = s.IslandOpacity;
@@ -287,7 +283,6 @@ public partial class MainWindow : Window
     private void CoverMode_Checked(object sender, RoutedEventArgs e)
     {
         if (!IsLoaded) return;
-        _settings.Settings.CoverMode = CoverBgRadio.IsChecked == true ? "background" : "side";
         _settings.Save();
         UpdateCoverMode();
     }
@@ -920,7 +915,6 @@ public partial class MainWindow : Window
         MainPage.Visibility = page == "main" ? Visibility.Visible : Visibility.Collapsed;
         WeatherPage.Visibility = page == "weather" ? Visibility.Visible : Visibility.Collapsed;
         ResourcePage.Visibility = page == "resource" ? Visibility.Visible : Visibility.Collapsed;
-        AiPage.Visibility = page == "ai" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = page == "settings" ? Visibility.Visible : Visibility.Collapsed;
         BackButton.Visibility = page == "main" ? Visibility.Collapsed : Visibility.Visible;
         UpdateClockPlacement();
@@ -1250,19 +1244,18 @@ public partial class MainWindow : Window
         EventManager.RegisterClassHandler(typeof(Button),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonDownEvent,
-            new MouseButtonEventHandler((sender, _) =>
+
+        MainPage.PreviewMouseWheel += (_, e) =>
+        {
+            e.Handled = true;
+            _scrollTarget = Math.Clamp(_scrollTarget - e.Delta * 0.9,
+                0, MainPage.ScrollableHeight);
+            if (!_scrollAnimating)
             {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
-                    PressScale(b, 0.97);
-            }));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonUpEvent,
-            new MouseButtonEventHandler((sender, _) =>
-            {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
-            }));
+                _scrollAnimating = true;
+                CompositionTarget.Rendering += SmoothScrollStep;
+            }
+        };
 
         await RefreshFastAsync();
     }
@@ -1277,19 +1270,18 @@ public partial class MainWindow : Window
         EventManager.RegisterClassHandler(typeof(Button),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonDownEvent,
-            new MouseButtonEventHandler((sender, _) =>
+
+        MainPage.PreviewMouseWheel += (_, e) =>
+        {
+            e.Handled = true;
+            _scrollTarget = Math.Clamp(_scrollTarget - e.Delta * 0.9,
+                0, MainPage.ScrollableHeight);
+            if (!_scrollAnimating)
             {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
-                    PressScale(b, 0.97);
-            }));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonUpEvent,
-            new MouseButtonEventHandler((sender, _) =>
-            {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
-            }));
+                _scrollAnimating = true;
+                CompositionTarget.Rendering += SmoothScrollStep;
+            }
+        };
 
         await RefreshFastAsync();
     }
@@ -1304,19 +1296,18 @@ public partial class MainWindow : Window
         EventManager.RegisterClassHandler(typeof(Button),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonDownEvent,
-            new MouseButtonEventHandler((sender, _) =>
+
+        MainPage.PreviewMouseWheel += (_, e) =>
+        {
+            e.Handled = true;
+            _scrollTarget = Math.Clamp(_scrollTarget - e.Delta * 0.9,
+                0, MainPage.ScrollableHeight);
+            if (!_scrollAnimating)
             {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
-                    PressScale(b, 0.97);
-            }));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonUpEvent,
-            new MouseButtonEventHandler((sender, _) =>
-            {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
-            }));
+                _scrollAnimating = true;
+                CompositionTarget.Rendering += SmoothScrollStep;
+            }
+        };
 
         await RefreshFastAsync();
     }
@@ -1332,19 +1323,18 @@ public partial class MainWindow : Window
         EventManager.RegisterClassHandler(typeof(Button),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonDownEvent,
-            new MouseButtonEventHandler((sender, _) =>
+
+        MainPage.PreviewMouseWheel += (_, e) =>
+        {
+            e.Handled = true;
+            _scrollTarget = Math.Clamp(_scrollTarget - e.Delta * 0.9,
+                0, MainPage.ScrollableHeight);
+            if (!_scrollAnimating)
             {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
-                    PressScale(b, 0.97);
-            }));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonUpEvent,
-            new MouseButtonEventHandler((sender, _) =>
-            {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
-            }));
+                _scrollAnimating = true;
+                CompositionTarget.Rendering += SmoothScrollStep;
+            }
+        };
 
         await RefreshFastAsync();
     }
@@ -1360,19 +1350,18 @@ public partial class MainWindow : Window
         EventManager.RegisterClassHandler(typeof(Button),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonDownEvent,
-            new MouseButtonEventHandler((sender, _) =>
+
+        MainPage.PreviewMouseWheel += (_, e) =>
+        {
+            e.Handled = true;
+            _scrollTarget = Math.Clamp(_scrollTarget - e.Delta * 0.9,
+                0, MainPage.ScrollableHeight);
+            if (!_scrollAnimating)
             {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
-                    PressScale(b, 0.97);
-            }));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonUpEvent,
-            new MouseButtonEventHandler((sender, _) =>
-            {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
-            }));
+                _scrollAnimating = true;
+                CompositionTarget.Rendering += SmoothScrollStep;
+            }
+        };
 
         await RefreshFastAsync();
     }
@@ -1440,19 +1429,18 @@ public partial class MainWindow : Window
         EventManager.RegisterClassHandler(typeof(Button),
             UIElement.PreviewMouseLeftButtonUpEvent,
             new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonDownEvent,
-            new MouseButtonEventHandler((sender, _) =>
+
+        MainPage.PreviewMouseWheel += (_, e) =>
+        {
+            e.Handled = true;
+            _scrollTarget = Math.Clamp(_scrollTarget - e.Delta * 0.9,
+                0, MainPage.ScrollableHeight);
+            if (!_scrollAnimating)
             {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand)
-                    PressScale(b, 0.97);
-            }));
-        EventManager.RegisterClassHandler(typeof(Border),
-            UIElement.PreviewMouseLeftButtonUpEvent,
-            new MouseButtonEventHandler((sender, _) =>
-            {
-                if (sender is Border b && b != Capsule && b.Cursor == Cursors.Hand) PressScale(b, 1);
-            }));
+                _scrollAnimating = true;
+                CompositionTarget.Rendering += SmoothScrollStep;
+            }
+        };
 
         await RefreshFastAsync();
     }
@@ -1509,6 +1497,23 @@ public partial class MainWindow : Window
                     Capsule.Margin.Top, 0);
             }
         }
+    }
+
+    private double _scrollTarget;
+    private bool _scrollAnimating;
+
+    private void SmoothScrollStep(object? sender, EventArgs e)
+    {
+        var current = MainPage.VerticalOffset;
+        var next = current + (_scrollTarget - current) * 0.22;
+        if (Math.Abs(_scrollTarget - next) < 0.5)
+        {
+            MainPage.ScrollToVerticalOffset(_scrollTarget);
+            _scrollAnimating = false;
+            CompositionTarget.Rendering -= SmoothScrollStep;
+            return;
+        }
+        MainPage.ScrollToVerticalOffset(next);
     }
 
     private static void PressScale(UIElement element, double target)
