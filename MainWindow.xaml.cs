@@ -295,7 +295,7 @@ public partial class MainWindow : Window
             LikeIcon.Stroke = Brush(liked ? "#FB7185" : "#FFFFFF");
             DebugText.Text =
                 $"歌词源 {_lyricService.LastSource} · {_lyricService.LastLineCount} 行 · " +
-                $"本地进度 {_media.Position:mm\:ss} / {_media.Duration:mm\:ss}";
+                $"本地进度 {_media.Position:mm\\:ss} / {_media.Duration:mm\\:ss}";
             LyricToggleButton.Foreground = Brush(
                 _settings.Settings.LyricOnIsland ? "#4ADE80" : "#FFFFFF");
         }
