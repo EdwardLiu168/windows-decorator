@@ -131,6 +131,7 @@ public partial class MainWindow : Window
         CoverSideRadio.IsChecked = s.CoverMode == "side";
         CoverBgRadio.IsChecked = s.CoverMode == "background";
         LyricOnIslandCheck.IsChecked = s.LyricOnIsland;
+        AutoStartCheck.IsChecked = IsAutoStartEnabled();
         OpacitySlider.Value = s.IslandOpacity;
         CustomColorBox.Text = s.IslandColor;
         ApplyIslandColor(s.IslandColor, s.IslandOpacity);
@@ -152,7 +153,7 @@ public partial class MainWindow : Window
     private void BuildColorPresets()
     {
         string[] presets = { "#1A1A20", "#0F172A", "#1E3A5F", "#3B1F4E", "#4A1942",
-                             "#123332", "#3D2C1E", "#5C1A1A", "#F5F5F7", "#FFFFFF" };
+                             "#123332", "#3D2C1E", "#5C1A1A", "#264653", "#5A189A" };
         ColorPresetsPanel.Children.Clear();
         foreach (var hex in presets)
         {
@@ -211,6 +212,33 @@ public partial class MainWindow : Window
         UpdateCapsuleLayout();
     }
 
+    private static bool IsAutoStartEnabled()
+    {
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Run");
+            return key?.GetValue("WindowsDecorator") is not null;
+        }
+        catch { return false; }
+    }
+
+    private void AutoStart_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        try
+        {
+            using var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Run", writable: true);
+            if (AutoStartCheck.IsChecked == true)
+                key?.SetValue("WindowsDecorator",
+                    $"\"{Environment.ProcessPath}\"");
+            else
+                key?.DeleteValue("WindowsDecorator", throwOnMissingValue: false);
+        }
+        catch { }
+    }
+
     private void ApplyColor_Click(object sender, RoutedEventArgs e)
     {
         var hex = CustomColorBox.Text.Trim();
@@ -255,19 +283,20 @@ public partial class MainWindow : Window
             var estimated = _clockBasePosition + (DateTime.Now - _clockBaseTime);
             // 只有 App 报告的进度真的跳变（拖动/切歌）才校准；
             // 若 App 进度冻结不动，绝不把本地时钟拉回去，否则歌词永远卡住
+            var reportedPosition = _media.Position;
             var reportedJumped =
-                Math.Abs((_media.Position - _lastReportedPosition).TotalSeconds) > 1.5;
+                Math.Abs((reportedPosition - _lastReportedPosition).TotalSeconds) > 1.5;
             if (songKey != _clockSongKey || !_media.IsPlaying ||
                 (reportedJumped &&
-                 Math.Abs((_media.Position - estimated).TotalSeconds) > 3))
+                 Math.Abs((reportedPosition - estimated).TotalSeconds) > 3))
             {
                 _clockSongKey = songKey;
-                _clockBasePosition = _media.Position;
+                _clockBasePosition = reportedPosition;
                 _clockBaseTime = DateTime.Now;
-                estimated = _media.Position;
+                estimated = reportedPosition;
             }
-            _lastReportedPosition = _media.Position;
-            var displayPosition = _media.IsPlaying ? estimated : _media.Position;
+            _lastReportedPosition = reportedPosition;
+            var displayPosition = _media.IsPlaying ? estimated : reportedPosition;
             _media = _media with { Position = displayPosition };
             _currentLyric = await _lyricService.GetCurrentLineAsync(
                 _media.Title, _media.Artist, displayPosition);
@@ -316,9 +345,13 @@ public partial class MainWindow : Window
         UpdateCapsuleLayout();
     }
 
+    private string _coverCacheKey = "";
     private void UpdateCover(MediaInfo media)
     {
         if (media.CoverBytes is null) return;
+        var key = media.Title + "|" + media.Artist;
+        if (key == _coverCacheKey && CoverImage.Source is not null) return;
+        _coverCacheKey = key;
         try
         {
             var image = new BitmapImage();
@@ -345,12 +378,16 @@ public partial class MainWindow : Window
             _ => null,
         };
         if (asset is null) { AppBadge.Visibility = Visibility.Collapsed; return; }
-        AppBadge.Source = IconFromBase64(asset switch
+        if (AppBadge.Tag as string != asset)
+        {
+            AppBadge.Tag = asset;
+            AppBadge.Source = IconFromBase64(asset switch
         {
             "qqmusic.png" => IconAssets.Qqmusic,
             "netease.png" => IconAssets.Netease,
             _ => IconAssets.Kugou,
-        });
+            });
+        }
         AppBadge.Visibility = Visibility.Visible;
     }
 
@@ -751,11 +788,13 @@ public partial class MainWindow : Window
             if (mode == 2)
             {
                 _expanded = false;
+                Capsule.IsHitTestVisible = false;
                 AnimateTo(Capsule.Width, Capsule.Height, Capsule.CornerRadius.TopLeft,
                     Capsule.Margin.Top, 0);
             }
             else
             {
+                Capsule.IsHitTestVisible = true;
                 if (!_expanded) UpdateCapsuleLayout(animate: true);
                 else AnimateTo(ExpandedWidth,
                     _page == "main" ? MainHeight : DetailHeight, 36, 8, 1);
@@ -918,7 +957,7 @@ public partial class MainWindow : Window
             var delta = (target - _media.Position).TotalSeconds;
             var steps = (int)Math.Round(Math.Abs(delta) / 5.0);
             if (steps > 0 && steps <= 80)
-                _mediaService.SendArrowSeek(delta > 0, steps);
+                _ = Task.Run(() => _mediaService.SendArrowSeek(delta > 0, steps));
         }
         await Task.Delay(300);
         await RefreshFastAsync();
