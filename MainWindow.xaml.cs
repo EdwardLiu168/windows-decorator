@@ -87,7 +87,7 @@ public partial class MainWindow : Window
             var accent = new AccentPolicy
             {
                 AccentState = enable ? 4 : 0, // ACCENT_ENABLE_ACRYLICBLURBEHIND / DISABLED
-                GradientColor = 0x201A1A20, // ABGR，低 alpha 深色 tint
+                GradientColor = 0xB31A1A20, // ABGR，高 alpha 让四角模糊三角与胶囊同色
             };
             var size = System.Runtime.InteropServices.Marshal.SizeOf(accent);
             var ptr = System.Runtime.InteropServices.Marshal.AllocHGlobal(size);
