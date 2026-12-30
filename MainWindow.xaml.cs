@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using WindowsDecorator.Services;
 
@@ -53,6 +54,15 @@ public partial class MainWindow : Window
         slowTimer.Tick += async (_, _) => await RefreshSlowAsync();
         slowTimer.Start();
 
+        // 播放中的音符呼吸闪烁
+        var pulse = new DoubleAnimation(0.45, 1.0, TimeSpan.FromMilliseconds(650))
+        {
+            AutoReverse = true,
+            RepeatBehavior = RepeatBehavior.Forever,
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+        };
+        MusicNoteText.BeginAnimation(OpacityProperty, pulse);
+
         await RefreshFastAsync();
         await RefreshSlowAsync();
     }
@@ -71,7 +81,6 @@ public partial class MainWindow : Window
         {
             var lyric = await _lyricService.GetCurrentLineAsync(
                 _media.Title, _media.Artist, _media.Position);
-            CapsuleCenterText.Text = lyric ?? $"{_media.Title} - {_media.Artist}";
             SongTitleText.Text = _media.Title;
             SongArtistText.Text = _media.Artist;
             LyricText.Text = lyric ?? "（暂无歌词）";
@@ -80,7 +89,6 @@ public partial class MainWindow : Window
         }
         else
         {
-            CapsuleCenterText.Text = "Windows Decorator";
             SongTitleText.Text = "暂无播放";
             SongArtistText.Text = "在 QQ音乐 / 网易云 / 酷狗 播放歌曲后自动显示";
             LyricText.Text = "";
@@ -88,7 +96,10 @@ public partial class MainWindow : Window
             PlayPauseButton.Content = "▶";
         }
 
-        CapsuleRightText.Text = _expanded ? "" : $"CPU {cpu:0}%";
+        // 收起胶囊右侧只用一个音符表明有音乐在播放
+        MusicNoteText.Visibility = _media is { IsPlaying: true }
+            ? Visibility.Visible
+            : Visibility.Collapsed;
     }
 
     private async Task RefreshSlowAsync()
@@ -98,8 +109,8 @@ public partial class MainWindow : Window
         {
             WeatherText.Text = $"{weather.City} {weather.TempC:0}°C {weather.Description}";
             WeatherSubText.Text = $"体感 {weather.FeelsLikeC:0}°C";
-            if (_media is null)
-                CapsuleCenterText.Text = $"{weather.City} {weather.TempC:0}°C {weather.Description}";
+            WeatherIconText.Text = weather.Icon;
+            WeatherCapsuleText.Text = $"{weather.TempC:0}°C {weather.Description}";
         }
         else
         {
