@@ -251,7 +251,7 @@ public partial class MainWindow : Window
         ColorPreview.Background = new SolidColorBrush(color);
         CustomColorBox.Text = hex;
         _settings.Settings.IslandColor = hex;
-        ApplyAppearance();
+        ApplyIslandColor(hex, _settings.Settings.IslandOpacity);
         _settings.Save();
     }
 
