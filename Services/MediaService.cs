@@ -147,6 +147,41 @@ public sealed class MediaService
         catch { return false; }
     }
 
+    /// <summary>通过 UI 自动化直接设置 QQ音乐/网易云进度条的值。</summary>
+    public bool TrySeekViaUiAutomation(double ratio)
+    {
+        try
+        {
+            var proc = System.Diagnostics.Process.GetProcessesByName("QQMusic")
+                .FirstOrDefault(p => p.MainWindowHandle != IntPtr.Zero)
+                ?? System.Diagnostics.Process.GetProcessesByName("cloudmusic")
+                    .FirstOrDefault(p => p.MainWindowHandle != IntPtr.Zero);
+            if (proc is null) return false;
+            var root = System.Windows.Automation.AutomationElement.FromHandle(
+                proc.MainWindowHandle);
+            var sliders = root.FindAll(
+                System.Windows.Automation.TreeScope.Descendants,
+                new System.Windows.Automation.PropertyCondition(
+                    System.Windows.Automation.AutomationElement.ControlTypeProperty,
+                    System.Windows.Automation.ControlType.Slider));
+            foreach (System.Windows.Automation.AutomationElement slider in sliders)
+            {
+                if (slider.TryGetCurrentPattern(
+                        System.Windows.Automation.RangeValuePattern.Pattern, out var pattern) &&
+                    pattern is System.Windows.Automation.RangeValuePattern range &&
+                    !range.Current.IsReadOnly && range.Current.Maximum > range.Current.Minimum)
+                {
+                    var value = range.Current.Minimum +
+                        ratio * (range.Current.Maximum - range.Current.Minimum);
+                    range.SetValue(value);
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
     [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(IntPtr hWnd);
 

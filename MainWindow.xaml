@@ -135,9 +135,8 @@
                                     <TextBlock x:Name="SongArtistText" Text="" Foreground="#99FFFFFF"
                                                FontSize="12" Margin="0,3,0,0"
                                                TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock x:Name="LyricText" Text="" Foreground="#7DD3FC"
-                                               FontSize="14" Margin="0,8,0,0" MinHeight="20"
-                                               TextTrimming="CharacterEllipsis"/>
+                                    <WrapPanel x:Name="LyricPanel" Margin="0,8,0,0" MinHeight="22"/>
+                                    <TextBlock x:Name="LyricText" Visibility="Collapsed"/>
                                 </StackPanel>
                             </Grid>
                             <Grid Margin="6,16,6,0">

@@ -18,6 +18,26 @@ public sealed class LyricService
     public int LastLineCount { get; private set; }
     public string LastSource { get; private set; } = "无";
 
+    public sealed record LyricLineInfo(string Text, TimeSpan Start, TimeSpan NextStart);
+
+    public async Task<LyricLineInfo?> GetCurrentLineInfoAsync(string title, string artist, TimeSpan position)
+    {
+        var text = await GetCurrentLineAsync(title, artist, position);
+        if (text is null) return null;
+        for (var i = 0; i < _lines.Count; i++)
+        {
+            if (_lines[i].Time <= position &&
+                (i + 1 >= _lines.Count || _lines[i + 1].Time > position))
+            {
+                var next = i + 1 < _lines.Count
+                    ? _lines[i + 1].Time
+                    : _lines[i].Time + TimeSpan.FromSeconds(5);
+                return new LyricLineInfo(text, _lines[i].Time, next);
+            }
+        }
+        return null;
+    }
+
     public async Task<string?> GetCurrentLineAsync(string title, string artist, TimeSpan position)
     {
         var key = title + "|" + artist;

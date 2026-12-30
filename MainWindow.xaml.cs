@@ -89,16 +89,17 @@ public partial class MainWindow : Window
         slow.Tick += async (_, _) => await RefreshSlowAsync();
         slow.Start();
 
-        var lyricTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        var lyricTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
         lyricTimer.Tick += async (_, _) =>
         {
             if (_media is not { IsPlaying: true }) return;
             var pos = _clockBasePosition + (DateTime.Now - _clockBaseTime);
-            _currentLyric = await _lyricService.GetCurrentLineAsync(
+            var info = await _lyricService.GetCurrentLineInfoAsync(
                 _media.Title, _media.Artist, pos);
-            if (_currentLyric is not null)
+            if (info is not null)
             {
-                LyricText.Text = _currentLyric;
+                _currentLyric = info.Text;
+                RenderKaraoke(info, pos);
                 if (!_expanded && _lyricMode) CapsuleLyricText.Text = _currentLyric;
             }
             if (!_draggingProgress && _media.Duration.TotalSeconds > 0 &&
@@ -304,7 +305,7 @@ public partial class MainWindow : Window
                 _media.Title, _media.Artist, displayPosition);
             SongTitleText.Text = _media.Title;
             SongArtistText.Text = _media.Artist;
-            LyricText.Text = _currentLyric ?? "（暂无歌词）";
+            if (_currentLyric is null) RenderKaraokeText("（暂无歌词）");
             MediaAppText.Text = _media.AppName;
             PauseIcon.Visibility = _media.IsPlaying ? Visibility.Visible : Visibility.Collapsed;
             PlayIcon.Visibility = _media.IsPlaying ? Visibility.Collapsed : Visibility.Visible;
@@ -335,7 +336,7 @@ public partial class MainWindow : Window
             _currentLyric = null;
             SongTitleText.Text = "暂无播放";
             SongArtistText.Text = "在 QQ音乐 / 网易云 / 酷狗 播放歌曲后自动显示";
-            LyricText.Text = "";
+            RenderKaraokeText("");
             MediaAppText.Text = "";
             PauseIcon.Visibility = Visibility.Collapsed;
             PlayIcon.Visibility = Visibility.Visible;
@@ -348,6 +349,61 @@ public partial class MainWindow : Window
     }
 
     private string _coverCacheKey = "";
+    private string _karaokeLine = "";
+    private readonly List<TextBlock> _karaokeChars = new();
+
+    private void RenderKaraokeText(string text)
+    {
+        if (_karaokeLine == text) return;
+        _karaokeLine = text;
+        _karaokeChars.Clear();
+        LyricPanel.Children.Clear();
+        foreach (var ch in text)
+        {
+            var tb = new TextBlock
+            {
+                Text = ch.ToString(),
+                Foreground = Brush("#7DD3FC"),
+                FontSize = 15,
+                RenderTransformOrigin = new Point(0.5, 0.8),
+                RenderTransform = new ScaleTransform(1, 1),
+            };
+            _karaokeChars.Add(tb);
+            LyricPanel.Children.Add(tb);
+        }
+    }
+
+    private void RenderKaraoke(LyricService.LyricLineInfo info, TimeSpan pos)
+    {
+        RenderKaraokeText(info.Text);
+        var total = (info.NextStart - info.Start).TotalSeconds;
+        var ratio = total > 0
+            ? Math.Clamp((pos - info.Start).TotalSeconds / total, 0, 1) : 0;
+        var activeIndex = Math.Min(_karaokeChars.Count - 1,
+            (int)(ratio * _karaokeChars.Count));
+        for (var i = 0; i < _karaokeChars.Count; i++)
+        {
+            var tb = _karaokeChars[i];
+            var scale = (ScaleTransform)tb.RenderTransform;
+            if (i < activeIndex)
+            {
+                tb.Foreground = Brush("#FFFFFF");
+                scale.ScaleX = scale.ScaleY = 1.0;
+            }
+            else if (i == activeIndex)
+            {
+                // 唱到的字跳一下：放大 + 高亮
+                tb.Foreground = Brush("#4ADE80");
+                scale.ScaleX = scale.ScaleY = 1.35;
+            }
+            else
+            {
+                tb.Foreground = Brush("#7DD3FC");
+                scale.ScaleX = scale.ScaleY = 1.0;
+            }
+        }
+    }
+
     private void UpdateCover(MediaInfo media)
     {
         if (media.CoverBytes is null) return;
@@ -837,8 +893,8 @@ public partial class MainWindow : Window
             : Math.Clamp((now - _lastFrameTime).TotalSeconds, 0.001, 0.05);
         _lastFrameTime = now;
 
-        const double stiffness = 210;
-        const double damping = 24; // 略欠阻尼：一次轻微过冲后收稳
+        const double stiffness = 170;
+        const double damping = 26; // 接近临界阻尼：平稳顺滑，几乎无过冲
         var force = stiffness * (1 - _springX) - damping * _springV;
         _springV += force * dt;
         _springX += _springV * dt;
@@ -965,9 +1021,9 @@ public partial class MainWindow : Window
         var target = TimeSpan.FromSeconds(_media.Duration.TotalSeconds * ratio);
         _clockBasePosition = target;
         _clockBaseTime = DateTime.Now;
-        // QQ音乐的系统拖进度接口会假装成功但实际不动，直接走方向键
+        // QQ音乐系统拖进度假成功：先试 UI 自动化设进度条，不行再方向键
         var ok = _media.AppName == "QQ音乐"
-            ? false
+            ? await Task.Run(() => _mediaService.TrySeekViaUiAutomation(ratio))
             : await _mediaService.SeekAsync(target);
         if (!ok)
         {
