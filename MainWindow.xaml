@@ -457,6 +457,9 @@
                                             BorderThickness="0" Cursor="Hand" Click="ApplyColor_Click"
                                            />
                                 </Grid>
+                                <CheckBox x:Name="LiquidGlassCheck" Content="液态玻璃效果"
+                                          Foreground="White" Margin="0,14,0,0"
+                                          Checked="LiquidGlass_Changed" Unchecked="LiquidGlass_Changed"/>
                                 <TextBlock Text="透明度" Foreground="White" FontSize="13" Margin="0,14,0,0"/>
                                 <Slider x:Name="OpacitySlider" Minimum="0.4" Maximum="1" Value="0.95"
                                         Margin="0,6,0,0" ValueChanged="OpacitySlider_Changed"

@@ -79,14 +79,14 @@ public partial class MainWindow : Window
     }
 
     /// <summary>液态玻璃：DWM 亚克力模糊透出并放大感背景。</summary>
-    private void EnableAcrylicBlur()
+    private void EnableAcrylicBlur(bool enable = true)
     {
         try
         {
             var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
             var accent = new AccentPolicy
             {
-                AccentState = 4, // ACCENT_ENABLE_ACRYLICBLURBEHIND
+                AccentState = enable ? 4 : 0, // ACCENT_ENABLE_ACRYLICBLURBEHIND / DISABLED
                 GradientColor = 0x201A1A20, // ABGR，低 alpha 深色 tint
             };
             var size = System.Runtime.InteropServices.Marshal.SizeOf(accent);
@@ -133,8 +133,10 @@ public partial class MainWindow : Window
     {
         Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
         Top = 0;
-        EnableAcrylicBlur();
-        UpdateWindowRegion();
+        EnableAcrylicBlur(_settings.Settings.LiquidGlass);
+        Capsule.SizeChanged += (_, _) => UpdateWindowRegion();
+        Dispatcher.BeginInvoke(new Action(UpdateWindowRegion),
+            System.Windows.Threading.DispatcherPriority.Loaded);
         InstallMouseHook();
         DeepSeekCardIcon.Source = IconFromBase64(IconAssets.Deepseek);
         DeepSeekPageIcon.Source = IconFromBase64(IconAssets.Deepseek);
@@ -208,6 +210,7 @@ public partial class MainWindow : Window
         LyricOnIslandCheck.IsChecked = s.LyricOnIsland;
         AutoStartCheck.IsChecked = IsAutoStartEnabled();
         OpacitySlider.Value = s.IslandOpacity;
+        LiquidGlassCheck.IsChecked = s.LiquidGlass;
         CustomColorBox.Text = s.IslandColor;
         ApplyIslandColor(s.IslandColor, s.IslandOpacity);
         BuildColorPresets();
@@ -220,7 +223,10 @@ public partial class MainWindow : Window
         {
             var color = (Color)ColorConverter.ConvertFromString(hex);
             color.A = (byte)(opacity * 255);
-            Capsule.Background = new LinearGradientBrush(
+            Capsule.Background = !_settings.Settings.LiquidGlass
+                ? new SolidColorBrush(Color.FromArgb(
+                    (byte)(255 * opacity), color.R, color.G, color.B))
+                : new LinearGradientBrush(
                 new GradientStopCollection
                 {
                     new(Color.FromArgb(0x66, 255, 255, 255), 0),
@@ -333,6 +339,17 @@ public partial class MainWindow : Window
         CustomColorBox.Text = hex;
         _settings.Settings.IslandColor = hex;
         ApplyIslandColor(hex, _settings.Settings.IslandOpacity);
+        _settings.Save();
+    }
+
+    private void LiquidGlass_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_settings is null || LiquidGlassCheck is null) return;
+        _settings.Settings.LiquidGlass = LiquidGlassCheck.IsChecked == true;
+        EnableAcrylicBlur(_settings.Settings.LiquidGlass);
+        UpdateWindowRegion();
+        ApplyIslandColor(_settings.Settings.IslandColor,
+            _settings.Settings.IslandOpacity);
         _settings.Save();
     }
 
