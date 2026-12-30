@@ -378,13 +378,15 @@ public partial class MainWindow : Window
             // 岛背景：主色压暗做 tint
             var dark = Color.FromRgb((byte)(baseColor.R * 0.45),
                 (byte)(baseColor.G * 0.45), (byte)(baseColor.B * 0.45));
-            Capsule.Background = new LinearGradientBrush(
-                new GradientStopCollection
-                {
-                    new(Color.FromArgb(0x66, 255, 255, 255), 0),
-                    new(Color.FromArgb(0xCC, dark.R, dark.G, dark.B), 0.45),
-                    new(Color.FromArgb(0xE0, dark.R, dark.G, dark.B), 1),
-                }, new Point(0, 0), new Point(0, 1));
+            Capsule.Background = !_settings.Settings.LiquidGlass
+                ? new SolidColorBrush(Color.FromArgb(0xF2, dark.R, dark.G, dark.B))
+                : new LinearGradientBrush(
+                    new GradientStopCollection
+                    {
+                        new(Color.FromArgb(0x66, 255, 255, 255), 0),
+                        new(Color.FromArgb(0xCC, dark.R, dark.G, dark.B), 0.45),
+                        new(Color.FromArgb(0xE0, dark.R, dark.G, dark.B), 1),
+                    }, new Point(0, 0), new Point(0, 1));
             // 歌词：主色提亮保证可读
             var bright = Color.FromRgb(
                 (byte)Math.Min(255, baseColor.R * 1.4 + 60),
@@ -402,8 +404,11 @@ public partial class MainWindow : Window
         _settings.Settings.LiquidGlass = LiquidGlassCheck.IsChecked == true;
         EnableAcrylicBlur(false);
         UpdateWindowRegion();
-        ApplyIslandColor(_settings.Settings.IslandColor,
-            _settings.Settings.IslandOpacity);
+        if (_settings.Settings.AlbumColor && _media?.CoverBytes is not null)
+            ApplyAlbumColor(_media.CoverBytes);
+        else
+            ApplyIslandColor(_settings.Settings.IslandColor,
+                _settings.Settings.IslandOpacity);
         _settings.Save();
     }
 
