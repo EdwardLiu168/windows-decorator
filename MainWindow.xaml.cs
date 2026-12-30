@@ -1447,7 +1447,7 @@ public partial class MainWindow : Window
     private static void PressScale(UIElement element, double target)
     {
         element.RenderTransformOrigin = new Point(0.5, 0.5);
-        if (element.RenderTransform is not ScaleTransform scale)
+        if (element.RenderTransform is not ScaleTransform scale || scale.IsFrozen)
         {
             scale = new ScaleTransform(1, 1);
             element.RenderTransform = scale;
