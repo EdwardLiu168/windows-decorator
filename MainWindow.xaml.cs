@@ -1,6 +1,7 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Input;
-using System.Windows.Media.Animation;
+using System.Windows.Media;
 using System.Windows.Threading;
 using WindowsDecorator.Services;
 
@@ -11,8 +12,9 @@ public partial class MainWindow : Window
     private const double CollapsedWidth = 340;
     private const double CollapsedHeight = 46;
     private const double ExpandedWidth = 560;
-    private const double ExpandedHeight = 330;
-    private const double TopMargin = 10;
+    private const double ExpandedHeight = 340;
+    private const double CollapsedRadius = 23;
+    private const double ExpandedRadius = 36;
 
     private readonly SystemMonitor _systemMonitor = new();
     private readonly WeatherService _weatherService = new();
@@ -23,6 +25,14 @@ public partial class MainWindow : Window
     private bool _expanded;
     private MediaInfo? _media;
 
+    // 逐帧动画状态：用 CompositionTarget.Rendering 跟随屏幕刷新率逐帧绘制，
+    // 60Hz 屏就是 60fps，240Hz 屏就是 240fps，不被定时器帧率限制。
+    private bool _animating;
+    private double _animFromW, _animFromH, _animFromR, _animFromTop;
+    private double _animToW, _animToH, _animToR, _animToTop;
+    private readonly Stopwatch _animClock = new();
+    private const double AnimDurationMs = 460;
+
     public MainWindow()
     {
         InitializeComponent();
@@ -31,7 +41,8 @@ public partial class MainWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
-        PositionWindow(CollapsedWidth);
+        Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
+        Top = 0;
         _systemMonitor.GetCpuPercent(); // 预热 CPU 采样
 
         var fastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -44,12 +55,6 @@ public partial class MainWindow : Window
 
         await RefreshFastAsync();
         await RefreshSlowAsync();
-    }
-
-    private void PositionWindow(double width)
-    {
-        Left = (SystemParameters.PrimaryScreenWidth - width) / 2;
-        Top = TopMargin;
     }
 
     private async Task RefreshFastAsync()
@@ -83,10 +88,7 @@ public partial class MainWindow : Window
             PlayPauseButton.Content = "▶";
         }
 
-        if (!_expanded)
-            CapsuleRightText.Text = $"CPU {cpu:0}%";
-        else
-            CapsuleRightText.Text = "";
+        CapsuleRightText.Text = _expanded ? "" : $"CPU {cpu:0}%";
     }
 
     private async Task RefreshSlowAsync()
@@ -112,46 +114,73 @@ public partial class MainWindow : Window
     private void Capsule_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         _expanded = !_expanded;
-        AnimateTo(_expanded ? ExpandedWidth : CollapsedWidth,
-                  _expanded ? ExpandedHeight : CollapsedHeight);
+
+        _animFromW = Capsule.Width;
+        _animFromH = Capsule.Height;
+        _animFromR = Capsule.CornerRadius.TopLeft;
+        _animFromTop = Capsule.Margin.Top;
+        _animToW = _expanded ? ExpandedWidth : CollapsedWidth;
+        _animToH = _expanded ? ExpandedHeight : CollapsedHeight;
+        _animToR = _expanded ? ExpandedRadius : CollapsedRadius;
+        // 展开时顶部微微上移，配合四周扩散的饱满感
+        _animToTop = _expanded ? 8 : 12;
 
         if (_expanded)
-        {
             ExpandedPanel.Visibility = Visibility.Visible;
-            var fadeIn = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(280))
-            {
-                BeginTime = TimeSpan.FromMilliseconds(90),
-            };
-            ExpandedPanel.BeginAnimation(OpacityProperty, fadeIn);
-            Capsule.CornerRadius = new CornerRadius(28);
-        }
-        else
+
+        if (!_animating)
         {
-            var fadeOut = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(120));
-            fadeOut.Completed += (_, _) => ExpandedPanel.Visibility = Visibility.Collapsed;
-            ExpandedPanel.BeginAnimation(OpacityProperty, fadeOut);
-            Capsule.CornerRadius = new CornerRadius(23);
+            _animating = true;
+            CompositionTarget.Rendering += OnRenderingFrame;
+        }
+        _animClock.Restart();
+    }
+
+    private void OnRenderingFrame(object? sender, EventArgs e)
+    {
+        var t = Math.Min(1.0, _animClock.Elapsed.TotalMilliseconds / AnimDurationMs);
+        // 弹性缓动：快速扩散、末端轻微回弹，模拟苹果灵动岛的物理感
+        var p = EaseOutBack(t);
+
+        Capsule.Width = Lerp(_animFromW, _animToW, p);
+        Capsule.Height = Lerp(_animFromH, _animToH, p);
+        var radius = Lerp(_animFromR, _animToR, p);
+        Capsule.CornerRadius = new CornerRadius(radius);
+        Capsule.Margin = new Thickness(0, Lerp(_animFromTop, _animToTop, p), 0, 0);
+
+        // 展开内容同步淡入并从 0.94 缩放到 1，像从胶囊里长出来
+        var contentP = Math.Clamp((t - 0.15) / 0.85, 0, 1);
+        ExpandedPanel.Opacity = _expanded ? contentP : 1 - contentP;
+        var scale = _expanded ? Lerp(0.94, 1.0, EaseOutCubic(contentP))
+                              : Lerp(1.0, 0.94, EaseOutCubic(contentP));
+        ExpandedScale.ScaleX = scale;
+        ExpandedScale.ScaleY = scale;
+
+        if (t >= 1.0)
+        {
+            CompositionTarget.Rendering -= OnRenderingFrame;
+            _animating = false;
+            Capsule.Width = _animToW;
+            Capsule.Height = _animToH;
+            Capsule.CornerRadius = new CornerRadius(_animToR);
+            if (!_expanded)
+                ExpandedPanel.Visibility = Visibility.Collapsed;
         }
     }
 
-    /// <summary>顺滑的展开/收起动画：尺寸与位置一起缓动，保持顶部居中。</summary>
-    private void AnimateTo(double targetWidth, double targetHeight)
-    {
-        var duration = TimeSpan.FromMilliseconds(340);
-        var easing = new CubicEase { EasingMode = EasingMode.EaseOut };
+    private static double Lerp(double from, double to, double p) => from + (to - from) * p;
 
-        BeginAnimation(WidthProperty,
-            new DoubleAnimation(Width, targetWidth, duration) { EasingFunction = easing });
-        BeginAnimation(HeightProperty,
-            new DoubleAnimation(Height, targetHeight, duration) { EasingFunction = easing });
-        BeginAnimation(LeftProperty,
-            new DoubleAnimation(Left, (SystemParameters.PrimaryScreenWidth - targetWidth) / 2, duration)
-            { EasingFunction = easing });
+    private static double EaseOutCubic(double t) => 1 - Math.Pow(1 - t, 3);
+
+    private static double EaseOutBack(double t)
+    {
+        const double c1 = 1.2; // 回弹强度，比标准值克制，避免夸张
+        var c3 = c1 + 1;
+        return 1 + c3 * Math.Pow(t - 1, 3) + c1 * Math.Pow(t - 1, 2);
     }
 
     private void Button_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        // 按钮点击不要触发胶囊展开/收起
         e.Handled = true;
     }
 
