@@ -150,14 +150,14 @@
                                         Style="{StaticResource PlainIconButton}" ToolTip="喜欢"
                                         HorizontalAlignment="Center" Click="Like_Click">
                                     <Path x:Name="LikeIcon" Width="30" Height="28" Stretch="Uniform"
-                                          Stroke="White" StrokeThickness="2.2" Fill="Transparent"
+                                          Stroke="White" StrokeThickness="2.4" Fill="Transparent" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
                                           Data="M15,27 C6,20 1,14.5 1,8.5 C1,4 4.5,1 8.5,1 C11.5,1 14,2.8 15,5 C16,2.8 18.5,1 21.5,1 C25.5,1 29,4 29,8.5 C29,14.5 24,20 15,27 Z"/>
                                 </Button>
                                 <Button Grid.Column="1" Style="{StaticResource PlainIconButton}"
                                         HorizontalAlignment="Center" Click="Previous_Click">
                                     <Canvas Width="34" Height="30">
-                                        <Rectangle Canvas.Left="2" Width="5" Height="30" Fill="White"/>
-                                        <Path Fill="White" Data="M32,1 L11,15 L32,29 Z"/>
+                                        <Rectangle Canvas.Left="2" Width="6" Height="30" RadiusX="3" RadiusY="3" Fill="White"/>
+                                        <Path Fill="White" Stroke="White" StrokeThickness="3" StrokeLineJoin="Round" Data="M31,3 L13,15 L31,27 Z"/>
                                     </Canvas>
                                 </Button>
                                 <Button x:Name="PlayPauseButton" Grid.Column="2"
@@ -165,18 +165,18 @@
                                         HorizontalAlignment="Center" Click="PlayPause_Click">
                                     <Grid>
                                         <Canvas x:Name="PauseIcon" Width="30" Height="34" Visibility="Collapsed">
-                                            <Rectangle Canvas.Left="3" Width="8" Height="34" Fill="White"/>
-                                            <Rectangle Canvas.Left="19" Width="8" Height="34" Fill="White"/>
+                                            <Rectangle Canvas.Left="3" Width="9" Height="34" RadiusX="4.5" RadiusY="4.5" Fill="White"/>
+                                            <Rectangle Canvas.Left="19" Width="9" Height="34" RadiusX="4.5" RadiusY="4.5" Fill="White"/>
                                         </Canvas>
                                         <Path x:Name="PlayIcon" Width="30" Height="34" Stretch="Uniform"
-                                              Fill="White" Data="M4,2 L28,17 L4,32 Z"/>
+                                              Fill="White" Stroke="White" StrokeThickness="4" StrokeLineJoin="Round" Data="M6,4 L26,17 L6,30 Z"/>
                                     </Grid>
                                 </Button>
                                 <Button Grid.Column="3" Style="{StaticResource PlainIconButton}"
                                         HorizontalAlignment="Center" Click="Next_Click">
                                     <Canvas Width="34" Height="30">
-                                        <Path Fill="White" Data="M2,1 L23,15 L2,29 Z"/>
-                                        <Rectangle Canvas.Left="27" Width="5" Height="30" Fill="White"/>
+                                        <Path Fill="White" Stroke="White" StrokeThickness="3" StrokeLineJoin="Round" Data="M3,3 L21,15 L3,27 Z"/>
+                                        <Rectangle Canvas.Left="26" Width="6" Height="30" RadiusX="3" RadiusY="3" Fill="White"/>
                                     </Canvas>
                                 </Button>
                                 <Button x:Name="LyricToggleButton" Grid.Column="4" Content="词"
@@ -213,6 +213,8 @@
                                         Style="{StaticResource SmallToggle}" ToolTip="循环模式"
                                         Margin="8,0,0,0" Click="Repeat_Click"/>
                             </StackPanel>
+                            <TextBlock x:Name="DebugText" Text="" Foreground="#55FFFFFF"
+                                       FontSize="10" HorizontalAlignment="Center" Margin="0,4,0,0"/>
                             <TextBlock x:Name="MediaAppText" Text="" Foreground="#66FFFFFF"
                                        FontSize="11" HorizontalAlignment="Center" Margin="0,8,0,0"/>
                             <Grid Margin="0,14,0,0">
