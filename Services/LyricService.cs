@@ -23,7 +23,8 @@ public sealed class LyricService
             _fetching = true;
             try
             {
-                var lrc = await FetchFromLrcLibAsync(title, artist)
+                var lrc = await FetchFromQqAsync(title, artist)
+                          ?? await FetchFromLrcLibAsync(title, artist)
                           ?? await FetchFromNetEaseAsync(title, artist);
                 _lines = lrc is null ? new() : ParseLrc(lrc);
                 _cacheKey = key;
@@ -38,6 +39,40 @@ public sealed class LyricService
             else break;
         }
         return string.IsNullOrWhiteSpace(current) ? null : current;
+    }
+
+    private static async Task<string?> FetchFromQqAsync(string title, string artist)
+    {
+        try
+        {
+            var firstArtist = artist.Split('/', '、', ',')[0].Trim();
+            var searchUrl = "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg" +
+                            "?is_xml=0&format=json&key=" +
+                            Uri.EscapeDataString(title + " " + firstArtist);
+            using var req = new HttpRequestMessage(HttpMethod.Get, searchUrl);
+            req.Headers.UserAgent.ParseAdd("Mozilla/5.0");
+            req.Headers.Referrer = new Uri("https://y.qq.com/");
+            using var resp = await Http.SendAsync(req);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            var songs = doc.RootElement.GetProperty("data")
+                .GetProperty("song").GetProperty("itemlist");
+            if (songs.GetArrayLength() == 0) return null;
+            var mid = songs[0].GetProperty("mid").GetString();
+            if (string.IsNullOrEmpty(mid)) return null;
+
+            var lyricUrl = "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg" +
+                           $"?songmid={mid}&format=json&nobase64=1";
+            using var lreq = new HttpRequestMessage(HttpMethod.Get, lyricUrl);
+            lreq.Headers.UserAgent.ParseAdd("Mozilla/5.0");
+            lreq.Headers.Referrer = new Uri("https://y.qq.com/");
+            using var lresp = await Http.SendAsync(lreq);
+            using var ldoc = JsonDocument.Parse(await lresp.Content.ReadAsStringAsync());
+            if (ldoc.RootElement.TryGetProperty("lyric", out var lyric) &&
+                !string.IsNullOrWhiteSpace(lyric.GetString()))
+                return lyric.GetString();
+        }
+        catch { }
+        return null;
     }
 
     private static async Task<string?> FetchFromLrcLibAsync(string title, string artist)
