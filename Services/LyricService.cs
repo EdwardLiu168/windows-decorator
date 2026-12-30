@@ -5,92 +5,115 @@ using System.Text.RegularExpressions;
 namespace WindowsDecorator.Services;
 
 /// <summary>
-/// 歌词获取。第一版走网易云公开接口按歌名+歌手搜索匹配；
-/// QQ 音乐、酷狗的歌词源后续逐个适配，匹配不到时只显示歌名。
+/// 歌词：LRCLIB 为主（免费同步歌词库），网易云为备。
+/// 之前用的网易云旧搜索接口已加密失效，导致一直暂无歌词。
 /// </summary>
-public sealed partial class LyricService
+public sealed class LyricService
 {
-    private static readonly HttpClient Http = CreateClient();
-
-    private static HttpClient CreateClient()
-    {
-        var client = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
-        client.DefaultRequestHeaders.Add("Referer", "https://music.163.com");
-        client.DefaultRequestHeaders.Add("User-Agent",
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36");
-        return client;
-    }
-
+    private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(8) };
     private string _cacheKey = "";
     private List<(TimeSpan Time, string Text)> _lines = new();
+    private bool _fetching;
 
     public async Task<string?> GetCurrentLineAsync(string title, string artist, TimeSpan position)
     {
-        if (string.IsNullOrWhiteSpace(title)) return null;
-
         var key = title + "|" + artist;
-        if (key != _cacheKey)
+        if (key != _cacheKey && !_fetching)
         {
-            _cacheKey = key;
-            _lines = await FetchAsync(title, artist);
+            _fetching = true;
+            try
+            {
+                var lrc = await FetchFromLrcLibAsync(title, artist)
+                          ?? await FetchFromNetEaseAsync(title, artist);
+                _lines = lrc is null ? new() : ParseLrc(lrc);
+                _cacheKey = key;
+            }
+            catch { _lines = new(); _cacheKey = key; }
+            finally { _fetching = false; }
         }
-
-        if (_lines.Count == 0) return null;
-
         string? current = null;
         foreach (var (time, text) in _lines)
         {
             if (time <= position) current = text;
             else break;
         }
-        return current;
+        return string.IsNullOrWhiteSpace(current) ? null : current;
     }
 
-    private async Task<List<(TimeSpan, string)>> FetchAsync(string title, string artist)
+    private static async Task<string?> FetchFromLrcLibAsync(string title, string artist)
     {
         try
         {
-            var query = Uri.EscapeDataString($"{title} {artist}".Trim());
-            var searchUrl = $"https://music.163.com/api/search/get/web?csrf_token=&type=1&s={query}&limit=1";
-            var searchJson = await Http.GetStringAsync(searchUrl);
-            using var searchDoc = JsonDocument.Parse(searchJson);
-            var songs = searchDoc.RootElement.GetProperty("result").GetProperty("songs");
-            if (songs.GetArrayLength() == 0) return new();
-            var id = songs[0].GetProperty("id").GetInt64();
+            var firstArtist = artist.Split('/', '、', ',')[0].Trim();
+            var url = "https://lrclib.net/api/search?track_name=" +
+                      Uri.EscapeDataString(title) + "&artist_name=" +
+                      Uri.EscapeDataString(firstArtist);
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            req.Headers.UserAgent.ParseAdd("WindowsDecorator/0.6");
+            using var resp = await Http.SendAsync(req);
+            if (!resp.IsSuccessStatusCode) return null;
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                if (item.TryGetProperty("syncedLyrics", out var synced) &&
+                    synced.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(synced.GetString()))
+                    return synced.GetString();
+            }
+        }
+        catch { }
+        return null;
+    }
 
-            var lyricUrl = $"https://music.163.com/api/song/lyric?id={id}&lv=1&kv=1&tv=-1";
-            var lyricJson = await Http.GetStringAsync(lyricUrl);
-            using var lyricDoc = JsonDocument.Parse(lyricJson);
-            if (!lyricDoc.RootElement.TryGetProperty("lrc", out var lrc)) return new();
-            var lyricText = lrc.GetProperty("lyric").GetString() ?? "";
-            return ParseLrc(lyricText);
-        }
-        catch
+    private static async Task<string?> FetchFromNetEaseAsync(string title, string artist)
+    {
+        try
         {
-            return new();
+            var firstArtist = artist.Split('/', '、', ',')[0].Trim();
+            var searchUrl = "https://music.163.com/api/cloudsearch/pc?s=" +
+                            Uri.EscapeDataString(title + " " + firstArtist) + "&type=1&limit=5";
+            using var req = new HttpRequestMessage(HttpMethod.Get, searchUrl);
+            req.Headers.UserAgent.ParseAdd("Mozilla/5.0");
+            req.Headers.Referrer = new Uri("https://music.163.com/");
+            using var resp = await Http.SendAsync(req);
+            using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+            var songs = doc.RootElement.GetProperty("result").GetProperty("songs");
+            foreach (var song in songs.EnumerateArray())
+            {
+                var id = song.GetProperty("id").GetInt64();
+                var lyricUrl = $"https://music.163.com/api/song/lyric?id={id}&lv=1&kv=1&tv=-1";
+                using var lreq = new HttpRequestMessage(HttpMethod.Get, lyricUrl);
+                lreq.Headers.UserAgent.ParseAdd("Mozilla/5.0");
+                lreq.Headers.Referrer = new Uri("https://music.163.com/");
+                using var lresp = await Http.SendAsync(lreq);
+                using var ldoc = JsonDocument.Parse(await lresp.Content.ReadAsStringAsync());
+                if (ldoc.RootElement.TryGetProperty("lrc", out var lrc) &&
+                    lrc.TryGetProperty("lyric", out var lyric) &&
+                    !string.IsNullOrWhiteSpace(lyric.GetString()))
+                    return lyric.GetString();
+            }
         }
+        catch { }
+        return null;
     }
 
     private static List<(TimeSpan, string)> ParseLrc(string lrc)
     {
         var result = new List<(TimeSpan, string)>();
-        foreach (var rawLine in lrc.Split('\n'))
+        foreach (var line in lrc.Split('\n'))
         {
-            var matches = TimeTagRegex().Matches(rawLine);
+            var matches = Regex.Matches(line, @"\[(\d+):(\d+)(?:\.(\d+))?\]");
             if (matches.Count == 0) continue;
-            var text = TimeTagRegex().Replace(rawLine, "").Trim();
+            var text = Regex.Replace(line, @"\[[^\]]*\]", "").Trim();
             if (text.Length == 0) continue;
             foreach (Match m in matches)
             {
-                var minutes = int.Parse(m.Groups[1].Value);
-                var seconds = double.Parse(m.Groups[2].Value);
-                result.Add((TimeSpan.FromMinutes(minutes) + TimeSpan.FromSeconds(seconds), text));
+                var ms = m.Groups[3].Success
+                    ? int.Parse(m.Groups[3].Value.PadRight(3, '0')[..3]) : 0;
+                result.Add((new TimeSpan(0, int.Parse(m.Groups[1].Value),
+                    int.Parse(m.Groups[2].Value), 0, ms), text));
             }
         }
-        result.Sort((a, b) => a.Item1.CompareTo(b.Item1));
-        return result;
+        return result.OrderBy(x => x.Item1).ToList();
     }
-
-    [GeneratedRegex(@"\[(\d+):(\d+(?:\.\d+)?)\]")]
-    private static partial Regex TimeTagRegex();
 }
