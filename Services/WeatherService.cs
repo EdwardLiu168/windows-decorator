@@ -26,6 +26,23 @@ public sealed class WeatherService
         _located = true;
         try
         {
+            var geo = new Windows.Devices.Geolocation.Geolocator
+            {
+                DesiredAccuracyInMeters = 5000,
+            };
+            var pos = await geo.GetGeopositionAsync(
+                TimeSpan.FromHours(1), TimeSpan.FromSeconds(8));
+            _lat = pos.Coordinate.Point.Position.Latitude;
+            _lon = pos.Coordinate.Point.Position.Longitude;
+            var rev = await Http.GetStringAsync(
+                $"https://api.bigdatacloud.net/data/reverse-geocode-client?latitude={_lat}&longitude={_lon}&localityLanguage=zh");
+            using var rdoc = JsonDocument.Parse(rev);
+            _city = rdoc.RootElement.GetProperty("city").GetString() ?? _city;
+            return;
+        }
+        catch { }
+        try
+        {
             var json = await Http.GetStringAsync(
                 "http://ip-api.com/json/?lang=zh-CN&fields=status,city,lat,lon");
             using var doc = JsonDocument.Parse(json);

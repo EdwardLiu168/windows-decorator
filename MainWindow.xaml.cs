@@ -20,9 +20,9 @@ public partial class MainWindow : Window
     private const double NormalWidth = 300;
     private const double LyricWidth = 470;
     private const double CollapsedHeight = 46;
-    private const double ExpandedWidth = 560;
-    private const double MainHeight = 400;
-    private const double DetailHeight = 460;
+    private const double ExpandedWidth = 520;
+    private const double MainHeight = 335;
+    private const double DetailHeight = 405;
     private const double CompactWidth = 110;
     private const double CompactHeight = 30;
 
@@ -184,6 +184,26 @@ public partial class MainWindow : Window
             if (_expanded && _page == "resource") RefreshResourcePage();
         };
         resourceTimer.Start();
+
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 0.88)));
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                    PressScale(b, 0.97);
+            }));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+            }));
 
         await RefreshFastAsync();
         await RefreshSlowAsync();
@@ -379,15 +399,7 @@ public partial class MainWindow : Window
             // 岛背景：主色压暗做 tint
             var dark = Color.FromRgb((byte)(baseColor.R * 0.45),
                 (byte)(baseColor.G * 0.45), (byte)(baseColor.B * 0.45));
-            Capsule.Background = !_settings.Settings.LiquidGlass
-                ? new SolidColorBrush(Color.FromArgb((byte)(255 * _settings.Settings.IslandOpacity), dark.R, dark.G, dark.B))
-                : new LinearGradientBrush(
-                    new GradientStopCollection
-                    {
-                        new(Color.FromArgb(0x66, 255, 255, 255), 0),
-                        new(Color.FromArgb((byte)(0xCC * _settings.Settings.IslandOpacity), dark.R, dark.G, dark.B), 0.45),
-                        new(Color.FromArgb((byte)(0xE0 * _settings.Settings.IslandOpacity), dark.R, dark.G, dark.B), 1),
-                    }, new Point(0, 0), new Point(0, 1));
+            TransitionIslandColor(dark);
             // 歌词：主色提亮保证可读
             var bright = Color.FromRgb(
                 (byte)Math.Min(255, baseColor.R * 1.4 + 60),
@@ -397,6 +409,42 @@ public partial class MainWindow : Window
             CapsuleLyricText.Foreground = new SolidColorBrush(bright);
         }
         catch { }
+    }
+
+    private Color _currentIslandColor = Color.FromRgb(26, 26, 32);
+    private DispatcherTimer? _colorTimer;
+
+    private void ApplyIslandColorValue(Color dark)
+    {
+        _currentIslandColor = dark;
+        Capsule.Background = !_settings.Settings.LiquidGlass
+            ? new SolidColorBrush(Color.FromArgb((byte)(255 * _settings.Settings.IslandOpacity), dark.R, dark.G, dark.B))
+            : new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb(0x66, 255, 255, 255), 0),
+                    new(Color.FromArgb((byte)(0xCC * _settings.Settings.IslandOpacity), dark.R, dark.G, dark.B), 0.45),
+                    new(Color.FromArgb((byte)(0xE0 * _settings.Settings.IslandOpacity), dark.R, dark.G, dark.B), 1),
+                }, new Point(0, 0), new Point(0, 1));
+    }
+
+    private void TransitionIslandColor(Color target)
+    {
+        var from = _currentIslandColor;
+        var start = DateTime.Now;
+        _colorTimer?.Stop();
+        _colorTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(16) };
+        _colorTimer.Tick += (_, _) =>
+        {
+            var t = Math.Min(1, (DateTime.Now - start).TotalMilliseconds / 700);
+            var e = 1 - Math.Pow(1 - t, 3);
+            ApplyIslandColorValue(Color.FromRgb(
+                (byte)(from.R + (target.R - from.R) * e),
+                (byte)(from.G + (target.G - from.G) * e),
+                (byte)(from.B + (target.B - from.B) * e)));
+            if (t >= 1) _colorTimer?.Stop();
+        };
+        _colorTimer.Start();
     }
 
     private void LiquidGlass_Changed(object sender, RoutedEventArgs e)
@@ -481,8 +529,24 @@ public partial class MainWindow : Window
             SongArtistText.Text = _media.Artist;
             LyricText.Text = _currentLyric ?? "（暂无歌词）";
             MediaAppText.Text = _media.AppName;
-            PauseIcon.Visibility = _media.IsPlaying ? Visibility.Visible : Visibility.Collapsed;
-            PlayIcon.Visibility = _media.IsPlaying ? Visibility.Collapsed : Visibility.Visible;
+            if (_lastPlaying != _media.IsPlaying)
+            {
+                _lastPlaying = _media.IsPlaying;
+                PauseIcon.Visibility = _media.IsPlaying ? Visibility.Visible : Visibility.Collapsed;
+                PlayIcon.Visibility = _media.IsPlaying ? Visibility.Collapsed : Visibility.Visible;
+                var icon = _media.IsPlaying ? (UIElement)PauseIcon : PlayIcon;
+                icon.RenderTransformOrigin = new Point(0.5, 0.5);
+                var scale = new ScaleTransform(0.6, 0.6);
+                icon.RenderTransform = scale;
+                scale.BeginAnimation(ScaleTransform.ScaleXProperty,
+                    new DoubleAnimation(1, TimeSpan.FromMilliseconds(220))
+                    { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.4 } });
+                scale.BeginAnimation(ScaleTransform.ScaleYProperty,
+                    new DoubleAnimation(1, TimeSpan.FromMilliseconds(220))
+                    { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.4 } });
+                icon.BeginAnimation(OpacityProperty,
+                    new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+            }
             ShuffleButton.Foreground = Brush(_media.Shuffle == true ? "#4ADE80" : "#99FFFFFF");
             RepeatButton.Foreground = Brush(
                 _media.RepeatMode is MediaPlaybackAutoRepeatMode.List
@@ -1184,6 +1248,26 @@ public partial class MainWindow : Window
     {
         await _mediaService.TogglePlayPauseAsync();
         await Task.Delay(300);
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 0.88)));
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                    PressScale(b, 0.97);
+            }));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+            }));
+
         await RefreshFastAsync();
     }
 
@@ -1191,6 +1275,26 @@ public partial class MainWindow : Window
     {
         await _mediaService.NextAsync();
         await Task.Delay(500);
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 0.88)));
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                    PressScale(b, 0.97);
+            }));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+            }));
+
         await RefreshFastAsync();
     }
 
@@ -1198,6 +1302,26 @@ public partial class MainWindow : Window
     {
         await _mediaService.PreviousAsync();
         await Task.Delay(500);
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 0.88)));
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                    PressScale(b, 0.97);
+            }));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+            }));
+
         await RefreshFastAsync();
     }
 
@@ -1206,6 +1330,26 @@ public partial class MainWindow : Window
         if (_media?.Shuffle is bool current)
             await _mediaService.ToggleShuffleAsync(current);
         await Task.Delay(300);
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 0.88)));
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                    PressScale(b, 0.97);
+            }));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+            }));
+
         await RefreshFastAsync();
     }
 
@@ -1214,6 +1358,26 @@ public partial class MainWindow : Window
         if (_media?.RepeatMode is { } current)
             await _mediaService.CycleRepeatAsync(current);
         await Task.Delay(300);
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 0.88)));
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                    PressScale(b, 0.97);
+            }));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+            }));
+
         await RefreshFastAsync();
     }
 
@@ -1274,6 +1438,26 @@ public partial class MainWindow : Window
                 _ = Task.Run(() => _mediaService.SendArrowSeek(delta > 0, steps));
         }
         await Task.Delay(300);
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 0.88)));
+        EventManager.RegisterClassHandler(typeof(Button),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) => PressScale((UIElement)sender, 1)));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonDownEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border { Cursor: not null } b && b.Cursor == Cursors.Hand)
+                    PressScale(b, 0.97);
+            }));
+        EventManager.RegisterClassHandler(typeof(Border),
+            UIElement.PreviewMouseLeftButtonUpEvent,
+            new MouseButtonEventHandler((sender, _) =>
+            {
+                if (sender is Border b && b.Cursor == Cursors.Hand) PressScale(b, 1);
+            }));
+
         await RefreshFastAsync();
     }
 
@@ -1286,6 +1470,7 @@ public partial class MainWindow : Window
             _media.Duration.TotalSeconds * ratio).ToString(@"mm\:ss");
     }
 
+    private bool? _lastPlaying;
     private bool _islandHidden;
     private DateTime _hoverStart = DateTime.MaxValue;
     private bool _hoverSummoned;
@@ -1328,6 +1513,20 @@ public partial class MainWindow : Window
                     Capsule.Margin.Top, 0);
             }
         }
+    }
+
+    private static void PressScale(UIElement element, double target)
+    {
+        element.RenderTransformOrigin = new Point(0.5, 0.5);
+        if (element.RenderTransform is not ScaleTransform scale)
+        {
+            scale = new ScaleTransform(1, 1);
+            element.RenderTransform = scale;
+        }
+        var anim = new DoubleAnimation(target, TimeSpan.FromMilliseconds(140))
+        { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
     }
 
     private void Exit_Click(object sender, RoutedEventArgs e) => Application.Current.Shutdown();

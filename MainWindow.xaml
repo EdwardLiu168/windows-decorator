@@ -40,6 +40,13 @@
             <Setter Property="CornerRadius" Value="16"/>
             <Setter Property="Padding" Value="14,10"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+            <Setter Property="RenderTransform"><ScaleTransform/></Setter>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#2EFFFFFF"/>
+                </Trigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="Label" TargetType="TextBlock">
             <Setter Property="Foreground" Value="#99FFFFFF"/><Setter Property="FontSize" Value="11"/>
@@ -342,14 +349,6 @@
                                         <TextBlock Text="资源占用 ›" Style="{StaticResource Label}"/>
                                         <TextBlock x:Name="CpuText" Text="CPU --%" Style="{StaticResource Value}"/>
                                         <TextBlock x:Name="MemoryText" Text="内存 --" Style="{StaticResource Label}"/>
-                                    </StackPanel>
-                                </Border>
-                                <Border Grid.Column="2" Style="{StaticResource Card}" Margin="6,0,0,0"
-                                        MouseLeftButtonUp="AiCard_Click">
-                                    <StackPanel>
-                                        <StackPanel Orientation="Horizontal"><Image x:Name="DeepSeekCardIcon" Width="16" Height="16"/><TextBlock Text=" DeepSeek ›" Style="{StaticResource Label}" VerticalAlignment="Center"/></StackPanel>
-                                        <TextBlock x:Name="AiBalanceText" Text="未配置" Style="{StaticResource Value}"/>
-                                        <TextBlock Text="点击查看余额" Style="{StaticResource Label}"/>
                                     </StackPanel>
                                 </Border>
                             </Grid>
