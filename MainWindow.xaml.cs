@@ -238,6 +238,16 @@ public partial class MainWindow : Window
                 ? "" : "";
             UpdateCover(_media);
             UpdateAppBadge(_media.AppName);
+            PositionText.Text = _media.Position.ToString(@"mm\:ss");
+            DurationText.Text = _media.Duration.ToString(@"mm\:ss");
+            if (_media.Duration.TotalSeconds > 0 && ProgressTrack.ActualWidth > 0)
+                ProgressFill.Width = ProgressTrack.ActualWidth *
+                    Math.Clamp(_media.Position.TotalSeconds / _media.Duration.TotalSeconds, 0, 1);
+            var liked = _settings.Settings.LikedSongs.Contains(_media.Title + "|" + _media.Artist);
+            LikeButton.Content = liked ? "\uEB52" : "\uEB51";
+            LikeButton.Foreground = Brush(liked ? "#FB7185" : "#FFFFFF");
+            LyricToggleButton.Foreground = Brush(
+                _settings.Settings.LyricOnIsland ? "#4ADE80" : "#FFFFFF");
         }
         else
         {
@@ -506,26 +516,32 @@ public partial class MainWindow : Window
         AiPage.Visibility = page == "ai" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = page == "settings" ? Visibility.Visible : Visibility.Collapsed;
         BackButton.Visibility = page == "main" ? Visibility.Collapsed : Visibility.Visible;
-        // 详情页：时间移到岛顶部正中央，避免和返回箭头重叠
-        if (page == "main")
-        {
-            Grid.SetColumn(ClockText, 1);
-            Grid.SetColumnSpan(ClockText, 1);
-        }
-        else
-        {
-            Grid.SetColumn(ClockText, 0);
-            Grid.SetColumnSpan(ClockText, 4);
-        }
+        UpdateClockPlacement();
         // 子页面时隐藏左上角天气，给返回箭头让位，避免重叠冲突
         WeatherIconText.Visibility = page == "main" && _displayMode == 0
             ? Visibility.Visible : Visibility.Collapsed;
         WeatherCapsuleText.Visibility = page == "main" && _displayMode == 0 && !_lyricMode
             ? Visibility.Visible : Visibility.Collapsed;
-        SettingsButton.Visibility = page == "main" ? Visibility.Visible : Visibility.Collapsed;
+        SettingsButton.Visibility = page == "main" && _expanded ? Visibility.Visible : Visibility.Collapsed;
         if (page == "resource") RefreshResourcePage();
         if (_expanded)
             AnimateTo(ExpandedWidth, page == "main" ? MainHeight : DetailHeight, 36, 8, 1);
+    }
+
+    private void UpdateClockPlacement()
+    {
+        // 详情页或紧凑时间胶囊：时间居中，避免错位/与返回箭头重叠
+        if ((_expanded && _page != "main") || (!_expanded && _displayMode == 1))
+        {
+            Grid.SetColumn(ClockText, 0);
+            Grid.SetColumnSpan(ClockText, 4);
+            ClockText.Margin = new Thickness(0);
+        }
+        else
+        {
+            Grid.SetColumn(ClockText, 1);
+            Grid.SetColumnSpan(ClockText, 1);
+        }
     }
 
     private void WeatherCard_Click(object sender, MouseButtonEventArgs e)
@@ -591,6 +607,8 @@ public partial class MainWindow : Window
         }
         else
         {
+            SettingsButton.Visibility = Visibility.Collapsed;
+            BackButton.Visibility = Visibility.Collapsed;
             UpdateCapsuleLayout(animate: true);
         }
     }
@@ -619,6 +637,7 @@ public partial class MainWindow : Window
         else if (wantLyric) { w = LyricWidth; h = CollapsedHeight; r = 23; top = 12; }
         else { w = NormalWidth; h = CollapsedHeight; r = 23; top = 12; }
 
+        UpdateClockPlacement();
         if (animate || lyricChanged || Math.Abs(Capsule.Width - w) > 1)
             AnimateTo(w, h, r, top, 1);
     }
@@ -777,6 +796,34 @@ public partial class MainWindow : Window
     {
         if (_media?.RepeatMode is { } current)
             await _mediaService.CycleRepeatAsync(current);
+        await Task.Delay(300);
+        await RefreshFastAsync();
+    }
+
+    private void Like_Click(object sender, RoutedEventArgs e)
+    {
+        if (_media is null) return;
+        var key = _media.Title + "|" + _media.Artist;
+        if (!_settings.Settings.LikedSongs.Remove(key))
+            _settings.Settings.LikedSongs.Add(key);
+        _settings.Save();
+        _ = RefreshFastAsync();
+    }
+
+    private void LyricToggle_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.Settings.LyricOnIsland = !_settings.Settings.LyricOnIsland;
+        LyricOnIslandCheck.IsChecked = _settings.Settings.LyricOnIsland;
+        _settings.Save();
+        _ = RefreshFastAsync();
+    }
+
+    private async void ProgressTrack_Click(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if (_media is null || _media.Duration.TotalSeconds <= 0) return;
+        var ratio = Math.Clamp(e.GetPosition(ProgressTrack).X / ProgressTrack.ActualWidth, 0, 1);
+        await _mediaService.SeekAsync(TimeSpan.FromSeconds(_media.Duration.TotalSeconds * ratio));
         await Task.Delay(300);
         await RefreshFastAsync();
     }
