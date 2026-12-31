@@ -560,22 +560,6 @@
                                                Foreground="#FDE68A" FontSize="12"
                                                TextWrapping="Wrap"/>
                                 </Border>
-                                <Border Background="#1AFFFFFF" CornerRadius="14" Padding="12,9" Margin="0,12,0,0">
-                                    <StackPanel>
-                                        <Grid>
-                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                            <TextBlock x:Name="CityCurrentText" Text="当前城市" Foreground="White" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                                            <Button Grid.Column="1" Content="自动定位" Style="{StaticResource PillButton}" Padding="10,4" Background="#2EFFFFFF"
-                                                    Foreground="White" BorderThickness="0" Cursor="Hand" Click="CityAuto_Click"/>
-                                        </Grid>
-                                        <TextBox x:Name="CitySearchBox" Height="42" MinHeight="42" Margin="0,8,0,0" Padding="14,0" FontSize="13" VerticalContentAlignment="Center"
-                                                 Background="#2EFFFFFF" Foreground="White" BorderThickness="0"
-                                                 TextChanged="CitySearch_TextChanged"/>
-                                        <TextBlock Text="搜索城市（自动定位不准时手动选）" Style="{StaticResource Label}" Margin="0,4,0,0"/>
-                                        <StackPanel x:Name="CityResultsPanel" Margin="0,6,0,0"/>
-                                        <WrapPanel x:Name="CityChipsPanel" Margin="0,6,0,0"/>
-                                    </StackPanel>
-                                </Border>
                                 <TextBlock Text="逐小时（可左右拖动）" Style="{StaticResource Label}" Margin="0,16,0,8"/>
                                 <ScrollViewer x:Name="HourlyScroll"
                                               HorizontalScrollBarVisibility="Hidden"
@@ -595,6 +579,23 @@
                                         <TextBlock Text="💡 生活建议" Style="{StaticResource Label}"/>
                                         <TextBlock x:Name="WeatherAdviceText" Text="" Foreground="White"
                                                    FontSize="13" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
+                                <!-- 86：城市选择块挪到天气页最底下 -->
+                                <Border Background="#1AFFFFFF" CornerRadius="14" Padding="12,9" Margin="0,12,0,4">
+                                    <StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="CityCurrentText" Text="当前城市" Foreground="White" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <Button Grid.Column="1" Content="自动定位" Style="{StaticResource PillButton}" Padding="10,4" Background="#2EFFFFFF"
+                                                    Foreground="White" BorderThickness="0" Cursor="Hand" Click="CityAuto_Click"/>
+                                        </Grid>
+                                        <TextBox x:Name="CitySearchBox" Height="42" MinHeight="42" Margin="0,8,0,0" Padding="14,0" FontSize="13" VerticalContentAlignment="Center"
+                                                 Background="#2EFFFFFF" Foreground="White" BorderThickness="0"
+                                                 TextChanged="CitySearch_TextChanged"/>
+                                        <TextBlock Text="搜索城市（自动定位不准时手动选）" Style="{StaticResource Label}" Margin="0,4,0,0"/>
+                                        <StackPanel x:Name="CityResultsPanel" Margin="0,6,0,0"/>
+                                        <WrapPanel x:Name="CityChipsPanel" Margin="0,6,0,0"/>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>

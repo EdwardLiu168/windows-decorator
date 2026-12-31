@@ -5,8 +5,8 @@ using System.Text.RegularExpressions;
 namespace WindowsDecorator.Services;
 
 /// <summary>
-/// 歌词：LRCLIB 为主（免费同步歌词库），网易云为备。
-/// 之前用的网易云旧搜索接口已加密失效，导致一直暂无歌词。
+/// 歌词源优先级（83）：QQ 音乐第一、网易云第二、LRCLIB 最后。
+/// 83：繁转简转换已整个删除，歌词原文显示。
 /// </summary>
 public sealed class LyricService
 {
@@ -58,17 +58,18 @@ public sealed class LyricService
             var fetchKey = key;
             try
             {
+                // 83：QQ 第一、网易云第二、LRCLIB 最后
                 var lrc = await FetchFromQqAsync(title, artist);
                 LastSource = lrc is null ? "无" : "QQ音乐";
                 if (lrc is null)
                 {
-                    lrc = await FetchFromLrcLibAsync(title, artist);
-                    if (lrc is not null) LastSource = "LRCLIB";
+                    lrc = await FetchFromNetEaseAsync(title, artist);
+                    if (lrc is not null) LastSource = "网易云";
                 }
                 if (lrc is null)
                 {
-                    lrc = await FetchFromNetEaseAsync(title, artist);
-                    if (lrc is not null) LastSource = "网易云";
+                    lrc = await FetchFromLrcLibAsync(title, artist);
+                    if (lrc is not null) LastSource = "LRCLIB";
                 }
                 if (fetchKey == _cacheKey)
                 {
@@ -197,7 +198,7 @@ public sealed class LyricService
         {
             var matches = Regex.Matches(line, @"\[(\d+):(\d+)(?:\.(\d+))?\]");
             if (matches.Count == 0) continue;
-            var text = ToSimplified(Regex.Replace(line, @"\[[^\]]*\]", "").Trim());
+            var text = Regex.Replace(line, @"\[[^\]]*\]", "").Trim(); // 83：原文显示，不做繁转简
             if (text.Length == 0) continue;
             if (Regex.IsMatch(text, @"^(词|曲|编曲|制作人|混音|母带|录音|和声|吉他|贝斯|鼓|弦乐|OP|SP)[：:]"))
                 continue;
@@ -211,32 +212,5 @@ public sealed class LyricService
             }
         }
         return result.OrderBy(x => x.Item1).ToList();
-    }
-
-    // 65：繁体→简体（Windows 系统转换，三源歌词统一简体显示）
-    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet =
-        System.Runtime.InteropServices.CharSet.Unicode)]
-    private static extern int LCMapStringEx(string locale, uint flags,
-        string src, int srcLen, System.Text.StringBuilder? dst, int dstLen,
-        IntPtr version, IntPtr reserved, IntPtr sortHandle);
-
-    private static string ToSimplified(string text)
-    {
-        try
-        {
-            const uint LCMAP_SIMPLIFIED_CHINESE = 0x02000000;
-            var len = LCMapStringEx("zh-CN", LCMAP_SIMPLIFIED_CHINESE,
-                text, text.Length, null, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-            if (len <= 0) return text;
-            var sb = new System.Text.StringBuilder(len);
-            LCMapStringEx("zh-CN", LCMAP_SIMPLIFIED_CHINESE,
-                text, text.Length, sb, len, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-            // 72：繁→简是逐字等长映射；LCMapStringEx 返回长度含结尾符，
-            // StringBuilder 会多带一个怪字（英文行尾也多符号），截回原长
-            var result = sb.ToString();
-            if (result.Length > text.Length) result = result[..text.Length];
-            return result.TrimEnd('\0');
-        }
-        catch { return text; }
     }
 }

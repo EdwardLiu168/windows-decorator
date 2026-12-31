@@ -132,7 +132,10 @@ public static class CalendarService
     [DllImport("kernel32.dll")]
     private static extern bool GetSystemPowerStatus(out SystemPowerStatus status);
 
-    /// <summary>返回（是否有电池，电量百分比 0..100，是否充电中）。</summary>
+    /// <summary>返回（是否有电池，电量百分比 0..100，是否接通电源）。
+    /// 84 真因修复：原来用 BatteryFlag 的充电位（&amp;8）判插拔，笔记本插电
+    /// 满电/限充时该位为 0，插拔都不触发通知。插拔必须看 ACLineStatus
+    /// （1=接通电源，0=电池供电），这才是用户插/拔电源的动作。</summary>
     public static (bool HasBattery, int Percent, bool Charging) Battery()
     {
         try
@@ -140,8 +143,9 @@ public static class CalendarService
             if (!GetSystemPowerStatus(out var s)) return (false, 0, false);
             if (s.BatteryFlag == 128 || s.BatteryLifePercent == 255)
                 return (false, 0, false);
-            var charging = (s.BatteryFlag & 8) != 0;
-            return (true, Math.Clamp((int)s.BatteryLifePercent, 0, 100), charging);
+            var plugged = s.ACLineStatus == 1 ||
+                          (s.ACLineStatus == 255 && (s.BatteryFlag & 8) != 0);
+            return (true, Math.Clamp((int)s.BatteryLifePercent, 0, 100), plugged);
         }
         catch { return (false, 0, false); }
     }

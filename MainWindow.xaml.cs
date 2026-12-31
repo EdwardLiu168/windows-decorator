@@ -213,7 +213,7 @@ public partial class MainWindow : Window
         lyricTimer.Start();
 
         var modeTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
-        modeTimer.Tick += (_, _) => { CheckDisplayMode(); CheckHoverSummon(); };
+        modeTimer.Tick += (_, _) => { CheckDisplayMode(); CheckHoverSummon(); UpdateDateBattery(); }; // 84：150ms 查电源，插拔立刻推通知
         modeTimer.Start();
 
 
@@ -2397,9 +2397,10 @@ public partial class MainWindow : Window
             LunarDateText.Text = lunar.Length > 0 ? $"农历{lunar}" : "";
         }
         var (hasBattery, percent, charging) = CalendarService.Battery();
-        // 82：插电/断电瞬间推小岛通知（首次读取不推；展开时电量圆环已实时切换，不重复推）
+        // 84：插电推「正在充电」、断电推「断开电源」到小岛（首次读取不推；
+        // 展开时也推——通知在顶栏中间，不与日期/电量重叠；隐藏/全屏/紧凑不推）
         if (_batteryInitialized && hasBattery && charging != _batteryCharging &&
-            !_expanded && _displayMode == 0 && !_islandHidden)
+            _displayMode == 0 && !_islandHidden)
             ShowPowerNotice(charging, percent);
         if (hasBattery) _batteryInitialized = true;
         if (hasBattery != _hasBattery || percent != _batteryPercent ||
@@ -2415,7 +2416,7 @@ public partial class MainWindow : Window
 
     private void ShowPowerNotice(bool charging, int percent)
     {
-        PowerNoticeText.Text = charging ? $"充电中 {percent}%" : $"已断电 {percent}%";
+        PowerNoticeText.Text = charging ? $"正在充电 {percent}" : $"断开电源 {percent}"; // 84 原话文案；85 数字不带百分号
         var color = charging ? Color.FromRgb(0x4A, 0xDE, 0x80)
             : percent is >= 0 and <= 20 ? Color.FromRgb(0xF8, 0x71, 0x71)
             : EnsureAccentContrast(_albumAccent);
@@ -2496,7 +2497,7 @@ public partial class MainWindow : Window
             ? Visibility.Collapsed : Visibility.Visible;
         BatteryPercentText.Visibility = _batteryCharging
             ? Visibility.Collapsed : Visibility.Visible;
-        BatteryPercentText.Text = $"{_batteryPercent}%";
+        BatteryPercentText.Text = $"{_batteryPercent}"; // 85：只留数字，去掉百分号（充电时只闪电不显示电量，见上）
         if (_batteryCharging)
         {
             BatteryFullRing.Visibility = Visibility.Collapsed;
