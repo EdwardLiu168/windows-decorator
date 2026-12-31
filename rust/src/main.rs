@@ -107,6 +107,8 @@ struct App {
     anim_capsule_w: Option<f32>,
     anim_exp_h: Option<f32>,
     power_cache: Option<(bool, u8, Instant)>,
+    page_anim_at: Option<Instant>,
+    page_dir: f32,
     mode_cache: Option<(system::DisplayMode, Instant)>,
 }
 
@@ -391,6 +393,8 @@ impl App {
             anim_capsule_w: None,
             anim_exp_h: None,
             power_cache: None,
+            page_anim_at: None,
+            page_dir: 1.0,
             mode_cache: None,
         }
     }
@@ -495,6 +499,15 @@ impl App {
         // 收起不立刻切回主页：详情页高度 432 若瞬间变主页 360，果冻起跳就跳一截；
         // 等弹簧落稳再复位（见 update 落稳处），与 C# 收起保留当前页一致
         if !on { self.sort_open = false; }
+    }
+
+    /// 页面切换动画反馈（进上级/设置/返回都不许僵硬硬切）：
+    /// 记录方向，draw_expanded 做 280ms 淡入+横移，返回主页反向滑回
+    fn goto_page(&mut self, page: Page) {
+        if self.page == page { return; }
+        self.page_dir = if page == Page::Main { -1.0 } else { 1.0 };
+        self.page = page;
+        self.page_anim_at = Some(Instant::now());
     }
 
     fn main_height(&self) -> f32 {
@@ -655,19 +668,37 @@ fn draw_control(p: &egui::Painter, center: Pos2, kind: &str, scale: f32) {
         p.rect_filled(Rect::from_min_size(pt(x, y), vec2(w, h) * scale),
                       Rounding::same((rad * scale) as u8), Color32::WHITE);
     };
+    // 真圆角三角：每条边两端收进圆角半径，顶点用二次贝塞尔采样，
+    // 不再靠粗描边+圆点拼（那正是尖角扎眼的来源）
     let tri = |pts: [(f32, f32); 3]| {
-        // 尖角圆角化：粗描边 + 三顶点圆点，三角不再扎眼
-        p.add(egui::Shape::convex_polygon(pts.iter().map(|&(x, y)| pt(x, y)).collect(),
-            Color32::WHITE, Stroke::new(4.0 * scale, Color32::WHITE)));
-        for &(x, y) in &pts {
-            p.circle_filled(pt(x, y), 2.0 * scale, Color32::WHITE);
+        let v: Vec<Pos2> = pts.iter().map(|&(x, y)| pt(x, y)).collect();
+        let r = 3.2 * scale;
+        let mut path: Vec<Pos2> = Vec::new();
+        for i in 0..3 {
+            let cur = v[i];
+            let prev = v[(i + 2) % 3];
+            let next = v[(i + 1) % 3];
+            let d1 = (prev - cur).normalized();
+            let d2 = (next - cur).normalized();
+            let a = cur + d1 * r;
+            let b = cur + d2 * r;
+            path.push(a);
+            for k in 1..=6 {
+                let t = k as f32 / 6.0;
+                let q = pos2(
+                    a.x * (1.0 - t) * (1.0 - t) + cur.x * 2.0 * (1.0 - t) * t + b.x * t * t,
+                    a.y * (1.0 - t) * (1.0 - t) + cur.y * 2.0 * (1.0 - t) * t + b.y * t * t);
+                path.push(q);
+            }
         }
+        p.add(egui::Shape::convex_polygon(path, Color32::WHITE, Stroke::NONE));
     };
     match kind {
-        "prev" => { rr(3.0, 5.0, 5.0, 18.0, 2.5); tri([(24.0, 6.0), (12.0, 14.0), (24.0, 22.0)]); }
-        "next" => { tri([(4.0, 6.0), (16.0, 14.0), (4.0, 22.0)]); rr(20.0, 5.0, 5.0, 18.0, 2.5); }
-        "pause" => { rr(4.0, 5.0, 6.0, 18.0, 3.0); rr(18.0, 5.0, 6.0, 18.0, 3.0); } // 光学宽 20 与上下首 22 统一，旧版 16 格外小
-        _ => tri([(8.0, 5.0), (24.0, 14.0), (8.0, 23.0)]),
+        "prev" => { rr(2.5, 4.0, 5.5, 20.0, 2.75); tri([(25.0, 4.5), (11.0, 14.0), (25.0, 23.5)]); }
+        "next" => { tri([(3.0, 4.5), (17.0, 14.0), (3.0, 23.5)]); rr(20.0, 4.0, 5.5, 20.0, 2.75); }
+        // 暂停与上下首同高 20、光学宽 21，中间不再格外小
+        "pause" => { rr(3.5, 4.0, 7.0, 20.0, 3.5); rr(17.5, 4.0, 7.0, 20.0, 3.5); }
+        _ => tri([(7.0, 3.5), (25.0, 14.0), (7.0, 24.5)]),
     }
 }
 /// 自定义滑杆：C# 样式 轨道5px #33FFFFFF + 强调色填充 + 白色16px圆钮
@@ -848,16 +879,16 @@ impl eframe::App for App {
                     self.hidden = false;
                     let on = !self.expanded;
                     self.set_expanded(on);
-                    if on { self.page = Page::Main; }
+                    if on { self.goto_page(Page::Main); }
                 }
                 "hide" => {
                     self.hidden = !self.hidden;
                     if self.hidden { self.set_expanded(false); self.summoned = false; }
                 }
-                "weather" => { self.hidden = false; self.set_expanded(true); self.page = Page::Weather; }
-                "resource" => { self.hidden = false; self.set_expanded(true); self.page = Page::Resource; }
-                "settings" => { self.hidden = false; self.set_expanded(true); self.page = Page::Settings; }
-                "quit" => { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+                "weather" => { self.hidden = false; self.set_expanded(true); self.goto_page(Page::Weather); }
+                "resource" => { self.hidden = false; self.set_expanded(true); self.goto_page(Page::Resource); }
+                "settings" => { self.hidden = false; self.set_expanded(true); self.goto_page(Page::Settings); }
+                "quit" => { self.s.save(); std::process::exit(0); }
                 _ => {}
             }
         }
@@ -1042,7 +1073,8 @@ impl eframe::App for App {
             self.dismiss_warning();
         }
         // 满帧动画；静止 50ms 刷新（胶囊图标动画/托盘/穿透判定，第 53 条）
-        if animating || self.media.playing || self.power_notice.is_some() {
+        if animating || self.media.playing || self.power_notice.is_some()
+            || self.page_anim_at.map(|t| t.elapsed() < Duration::from_millis(320)).unwrap_or(false) {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -1199,7 +1231,7 @@ impl eframe::App for App {
                     if self.warning_active().is_some() {
                         self.dismiss_warning();
                         self.set_expanded(true);
-                        self.page = Page::Weather;
+                        self.goto_page(Page::Weather);
                     } else {
                         self.set_expanded(true);
                     }
@@ -1216,71 +1248,49 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.set_min_size(vec2(view_w, view_h));
                 let painter = ui.painter().clone();
-                // 岛体（液态玻璃质感对照 C#）：开=纵向渐变（顶部白光 0x66 →
-                // 45% 岛色 → 底部加深岛色）+ 镜面高光 + 1px 亮边；关=纯色。
-                // 真折射 C# 版已放弃（卡顿/矩形雾），此处恢复 C# 同款渐变质感。
-                if self.s.liquid_glass {
-                    // 对照 C# 逐字重做（ApplyIslandColorValue + HighlightBorder 两层）：
-                    // 旧版把顶部调成不透明浅灰再叠白高光，糊成白片；C# 顶部是
-                    // 半透明白（alpha 0x66）透出桌面，45% 处才落到岛色。
+                // 岛体背景：竖向渐变（顶部浅→中部原色→底部深），专辑色/手动色
+                // 都走这条；液态玻璃已按 Edward 要求直接删除，不再有开关/高光层。
+                {
                     let base = self.bg_current;
                     let op = self.s.island_opacity.clamp(0.0, 1.0);
-                    // RGBA 插值（通道+alpha 一起 lerp，与 WPF GradientStop 一致）
-                    let lerp4 = |a: [f32; 4], b: [f32; 4], t: f32| -> Color32 {
-                        let c = |i: usize| (a[i] + (b[i] - a[i]) * t).clamp(0.0, 255.0) as u8;
-                        Color32::from_rgba_unmultiplied(c(0), c(1), c(2), c(3))
-                    };
-                    let grad = |stops: &[(f32, [f32; 4])], t: f32| -> Color32 {
-                        for w in stops.windows(2) {
-                            if t <= w[1].0 {
-                                let k = (t - w[0].0) / (w[1].0 - w[0].0).max(0.001);
-                                return lerp4(w[0].1, w[1].1, k.clamp(0.0, 1.0));
-                            }
-                        }
-                        let l = stops[stops.len() - 1].1;
-                        Color32::from_rgba_unmultiplied(l[0] as u8, l[1] as u8, l[2] as u8, l[3] as u8)
-                    };
-                    let (br, bgc, bb) = (base.r() as f32, base.g() as f32, base.b() as f32);
-                    // 第一层 Capsule.Background：白 0x66@0 → 岛色 0xCC*op@0.45 → 岛色 0xE0*op@1
-                    // 专辑色竖向渐变：顶部浅（向白混 35%）→ 中部原色 → 底部深（压暗 45%）
-                    let album_on = self.s.album_color && self.album_bg.is_some();
-                    let layer1 = if album_on {
-                        [(0.0, [br + (255.0 - br) * 0.35, bgc + (255.0 - bgc) * 0.35,
-                                bb + (255.0 - bb) * 0.35, 0xCC as f32 * op]),
-                         (0.45, [br, bgc, bb, 0xD6 as f32 * op]),
-                         (1.0, [br * 0.55, bgc * 0.55, bb * 0.55, 0xE8 as f32 * op])]
-                    } else {
-                        [(0.0, [255.0, 255.0, 255.0, 0x66 as f32]),
-                         (0.45, [br, bgc, bb, 0xCC as f32 * op]),
-                         (1.0, [br, bgc, bb, 0xE0 as f32 * op])]
-                    };
-                    // 第二层 HighlightBorder：白 0x59@0 → #331A1A20@0.35 → #401A1A20@0.8 → 白 0x1A@1
-                    let layer2 = [(0.0, [255.0, 255.0, 255.0, 0x59 as f32]),
-                                  (0.35, [0x1A as f32, 0x1A as f32, 0x20 as f32, 0x33 as f32]),
-                                  (0.8, [0x1A as f32, 0x1A as f32, 0x20 as f32, 0x40 as f32]),
-                                  (1.0, [255.0, 255.0, 255.0, 0x1A as f32])];
-                    let strips = 48;
-                    for layer in [&layer1[..], &layer2[..]] {
-                        for i in 0..strips {
-                            let t0 = i as f32 / strips as f32;
-                            let col = grad(layer, t0 + 0.5 / strips as f32);
-                            let y0 = island.min.y + t0 * island.height();
-                            let y1 = island.min.y + (i + 1) as f32 / strips as f32 * island.height() + 1.0;
-                            let inset = |y: f32| {
-                                let d = (y - island.min.y).min(island.max.y - y);
-                                if d < radius {
-                                    radius - (radius * radius - (radius - d).powi(2)).max(0.0).sqrt()
-                                } else { 0.0 }
-                            };
-                            let ins = inset(y0).max(inset(y1.min(island.max.y)));
-                            painter.rect_filled(
-                                Rect::from_min_max(pos2(island.min.x + ins, y0),
-                                                   pos2(island.max.x - ins, y1.min(island.max.y))),
-                                Rounding::ZERO, col);
-                        }
+                    let mixw = |c: u8, t: f32| (c as f32 + (255.0 - c as f32) * t) as u8;
+                    let top = Color32::from_rgba_unmultiplied(
+                        mixw(base.r(), 0.35), mixw(base.g(), 0.35), mixw(base.b(), 0.35),
+                        (255.0 * op) as u8);
+                    let mid = Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(),
+                        (255.0 * op) as u8);
+                    let bot = Color32::from_rgba_unmultiplied(
+                        (base.r() as f32 * 0.55) as u8, (base.g() as f32 * 0.55) as u8,
+                        (base.b() as f32 * 0.55) as u8, (255.0 * op) as u8);
+                    let lerp_c = |a: Color32, b: Color32, t: f32| Color32::from_rgba_unmultiplied(
+                        (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t) as u8,
+                        (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t) as u8,
+                        (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t) as u8,
+                        (a.a() as f32 + (b.a() as f32 - a.a() as f32) * t) as u8);
+                    // 先铺圆角底色兜底，再逐条渐变（条带按圆角内缩），
+                    // 动画中岛高每帧变也不会露出透明闪缝
+                    painter.rect_filled(island, Rounding::same(radius.round() as u8), mid);
+                    let strips = 64;
+                    for i in 0..strips {
+                        let t0 = i as f32 / strips as f32;
+                        let tm = t0 + 0.5 / strips as f32;
+                        let col = if tm < 0.45 { lerp_c(top, mid, tm / 0.45) }
+                                  else { lerp_c(mid, bot, (tm - 0.45) / 0.55) };
+                        let y0 = island.min.y + t0 * island.height();
+                        let y1 = (island.min.y + (i + 1) as f32 / strips as f32
+                            * island.height() + 1.0).min(island.max.y);
+                        let inset = |y: f32| {
+                            let d = (y - island.min.y).min(island.max.y - y);
+                            if d < radius {
+                                radius - (radius * radius - (radius - d).powi(2)).max(0.0).sqrt()
+                            } else { 0.0 }
+                        };
+                        let ins = inset(y0).max(inset(y1));
+                        painter.rect_filled(
+                            Rect::from_min_max(pos2(island.min.x + ins, y0),
+                                               pos2(island.max.x - ins, y1)),
+                            Rounding::ZERO, col);
                     }
-                } else {
-                    painter.rect_filled(island, Rounding::same(radius.round() as u8), self.island_bg());
                 }
                 painter.rect_stroke(island, Rounding::same(radius.round() as u8),
                     Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 64)), egui::StrokeKind::Inside);
@@ -1331,7 +1341,7 @@ impl eframe::App for App {
                                 if self.warning_active().is_some() {
                                     self.dismiss_warning();
                                     self.set_expanded(true);
-                                    self.page = Page::Weather;
+                                    self.goto_page(Page::Weather);
                                 } else if self.s.expand_mode == "click" {
                                     self.set_expanded(true);
                                 }
@@ -1363,15 +1373,14 @@ impl eframe::App for App {
                     let t = p.clamp(0.0, 1.0);
                     let content_p = ((t - 0.1) / 0.9).clamp(0.0, 1.0);
                     let ease = 1.0 - (1.0 - content_p).powi(3);
-                    let (exp_alpha, scale) = if self.expanded {
-                        (content_p, 0.96 + 0.04 * ease)
-                    } else {
-                        (1.0 - content_p, 1.0 - 0.04 * ease)
-                    };
+                    // 透明度/缩放只由弹簧位置 p 决定，展开收起同一曲线：
+                    // 旧版收起用 1-content_p，p=1 起步瞬间 alpha=0，
+                    // 大岛内容先闪没、岛体再缩，就是 Edward 说的闪一下
+                    let (exp_alpha, scale) = (content_p, 0.96 + 0.04 * ease);
                     let cap_alpha = ((0.45 - p) / 0.35).clamp(0.0, 1.0);
                     if cap_alpha > 0.0 {
                         ui.set_opacity(cap_alpha);
-                        self.draw_capsule(ui, island, time);
+                        self.draw_capsule(ui, island, time, cap_alpha);
                         ui.set_opacity(1.0);
                     }
                     if exp_alpha > 0.0 && (self.expanded || p > 0.02) {
@@ -1385,7 +1394,7 @@ impl eframe::App for App {
                         let prev_clip = ui.clip_rect();
                         ui.set_clip_rect(island);
                         ui.set_opacity(exp_alpha);
-                        self.draw_expanded(ui, content, time);
+                        self.draw_expanded(ui, content, time, exp_alpha);
                         ui.set_opacity(1.0);
                         ui.set_clip_rect(prev_clip);
                     }
@@ -1458,7 +1467,7 @@ impl App {
             let x = t / 0.35;
             1.0 + 0.12 * (x * std::f32::consts::PI).sin() * (1.0 - x)
         } else { 1.0 };
-        let alpha = if t > 3.2 { ((3.5 - t) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
+        let alpha = (t / 0.25).clamp(0.0, 1.0) * if t > 3.2 { ((3.5 - t) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
         let tw = text_w(&p, &notice, font(14.0));
         let w = (tw + 64.0) * pop;
         let rect = Rect::from_center_size(
@@ -1475,7 +1484,7 @@ impl App {
                font(14.0), Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * alpha) as u8));
     }
 
-    fn draw_capsule(&mut self, ui: &mut egui::Ui, island: Rect, time: f64) {
+    fn draw_capsule(&mut self, ui: &mut egui::Ui, island: Rect, time: f64, base_alpha: f32) {
         let p = ui.painter().clone();
         let d = calendar::now_local();
         let night = d.hour >= 19 || d.hour < 6;
@@ -1500,14 +1509,24 @@ impl App {
                 return;
             }
         }
-        if let Some((notice, _)) = self.power_notice.clone() {
+        if let Some((notice, at)) = self.power_notice.clone() {
+            // 充电弹窗过渡：淡入+从左滑入+图标弹簧过冲，消失前淡出，
+            // 不再无过渡直接蹦出来（胶囊宽度本身已有弹簧伸缩）
+            let t = at.elapsed().as_secs_f32();
+            let fin = (t / 0.28).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - fin).powi(3);
+            let fout = if t > 3.2 { ((3.5 - t) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
+            let slide = -14.0 * (1.0 - ease);
+            let pop = 1.0 + 0.18 * (fin * std::f32::consts::PI).sin() * (1.0 - fin);
+            ui.set_opacity(base_alpha * ease * fout);
             let ac = self.power_ac.unwrap_or(false);
             let pct = self.power_cached().map(|(_, v)| v).unwrap_or(0);
-            self.draw_battery_tex(ui, pos2(island.min.x + 31.0, cy), 26.0, ac, pct);
-            p.text(pos2(island.min.x + 52.0, cy), Align2::LEFT_CENTER, &notice,
+            self.draw_battery_tex(ui, pos2(island.min.x + 31.0 + slide, cy), 26.0 * pop, ac, pct);
+            p.text(pos2(island.min.x + 52.0 + slide, cy), Align2::LEFT_CENTER, &notice,
                    font(14.0), Color32::WHITE);
             p.text(pos2(island.max.x - 20.0, cy), Align2::RIGHT_CENTER,
                    format!("{:02}:{:02}", d.hour, d.minute), bold(16.0), Color32::WHITE);
+            ui.set_opacity(base_alpha);
             return;
         }
 
@@ -1586,13 +1605,26 @@ impl App {
             self.draw_tex(ui, rect, &format!("battery-{}", pct.clamp(1, 100)), assets::BATTERY[idx]);
         }
     }
-    fn draw_expanded(&mut self, ui: &mut egui::Ui, content: Rect, time: f64) {
+    fn draw_expanded(&mut self, ui: &mut egui::Ui, content: Rect, time: f64, base_alpha: f32) {
+        // 页面切换反馈：280ms 淡入 + 按方向横移（进子页右滑入、返回左滑回）
+        let (mut content, mut alpha) = (content, base_alpha);
+        if let Some(at) = self.page_anim_at {
+            let t = (at.elapsed().as_secs_f32() / 0.28).clamp(0.0, 1.0);
+            if t >= 1.0 { self.page_anim_at = None; }
+            let ease = 1.0 - (1.0 - t).powi(3);
+            alpha = base_alpha * (0.25 + 0.75 * ease);
+            content = content.translate(vec2(self.page_dir * 20.0 * (1.0 - ease),
+                                             5.0 * (1.0 - ease)));
+            ui.ctx().request_repaint();
+        }
+        ui.set_opacity(alpha);
         match self.page {
             Page::Main => self.page_main(ui, content, time),
             Page::Weather => self.page_weather(ui, content, time),
             Page::Resource => self.page_resource(ui, content),
             Page::Settings => self.page_settings(ui, content),
         }
+        ui.set_opacity(base_alpha);
     }
 
     fn top_bar(&mut self, ui: &mut egui::Ui, content: Rect, time: f64, back: bool) {
@@ -1610,7 +1642,7 @@ impl App {
                    FontId::new(14.0, egui::FontFamily::Name("mdl2".into())),
                    if resp.hovered() { Color32::WHITE }
                    else { Color32::from_rgba_unmultiplied(255, 255, 255, 153) });
-            if resp.clicked() { self.page = Page::Main; }
+            if resp.clicked() { self.goto_page(Page::Main); }
             self.top_center(ui, content, cy, &d);
         } else {
             if let Some(wx) = self.weather.clone() {
@@ -1648,7 +1680,7 @@ impl App {
         let p = ui.painter().clone();
         if let Some((notice, at)) = self.power_notice.clone() {
             let t = at.elapsed().as_secs_f32();
-            let alpha = if t > 3.2 { ((3.5 - t) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
+            let alpha = (t / 0.25).clamp(0.0, 1.0) * if t > 3.2 { ((3.5 - t) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
             let pop = if t < 0.35 {
                 let x = t / 0.35;
                 1.0 + 0.12 * (x * std::f32::consts::PI).sin() * (1.0 - x)
@@ -1847,7 +1879,7 @@ impl App {
             p.text(r.min + vec2(12.0, 13.0), Align2::LEFT_CENTER, *title, font(11.0), muted);
             p.text(r.min + vec2(12.0, 31.0), Align2::LEFT_CENTER, body, bold(13.0), Color32::WHITE);
             p.text(r.min + vec2(12.0, 47.0), Align2::LEFT_CENTER, sub, font(11.0), muted);
-            if resp.clicked() { self.page = *page; }
+            if resp.clicked() { self.goto_page(*page); }
         }
         y += 56.0;
 
@@ -1895,7 +1927,7 @@ impl App {
             else { Color32::from_rgba_unmultiplied(255, 255, 255, 153) };
         p.text(gear_c, Align2::CENTER_CENTER, "\u{E713}",
                FontId::new(15.0, egui::FontFamily::Name("mdl2".into())), gear_col);
-        if resp.clicked() { self.page = Page::Settings; }
+        if resp.clicked() { self.goto_page(Page::Settings); }
 
         self.update_resources();
     }
@@ -2112,8 +2144,14 @@ impl App {
                             pos2(r.min.x + i as f32 * 58.0 + 26.0,
                                  r.min.y + 30.0 - (h.temp - lo) / span * 24.0)
                         }).collect();
-                        ui.painter().add(egui::Shape::line(pts.clone(),
-                            Stroke::new(2.0, Color32::from_rgb(0xFB, 0xBF, 0x24))));
+                        for seg in pts.windows(2) {
+                            let t = ((seg[0].y - r.min.y) / 36.0).clamp(0.0, 1.0);
+                            let col = Color32::from_rgb(
+                                (0xFB as f32 + (0x38 - 0xFB) as f32 * t) as u8,
+                                (0xBF as f32 + (0xBD - 0xBF) as f32 * t) as u8,
+                                (0x24 as f32 + (0xF8 - 0x24) as f32 * t) as u8);
+                            ui.painter().line_segment([seg[0], seg[1]], Stroke::new(2.0, col));
+                        }
                         for pt in &pts {
                             ui.painter().circle_filled(*pt, 2.5, Color32::from_rgb(0xFD, 0xE6, 0x8A));
                         }
@@ -2125,11 +2163,11 @@ impl App {
                                 .corner_radius(12)
                                 .inner_margin(egui::Margin::symmetric(0, 8))
                                 .show(ui, |ui| {
-                                    ui.vertical(|ui| {
+                                    ui.vertical_centered(|ui| {
                                         ui.set_width(52.0);
                                         ui.label(egui::RichText::new(&h.time).size(11.0)
                                             .color(Color32::from_rgba_unmultiplied(255, 255, 255, 153)));
-                                        let (r, _) = ui.allocate_exact_size(vec2(30.0, 32.0), Sense::hover());
+                                        let (r, _) = ui.allocate_exact_size(vec2(52.0, 32.0), Sense::hover());
                                         if let Some(id) = icon_ids.get(weather_kind(h.code, h.hour >= 19 || h.hour < 6)) {
                                             ui.painter().image(*id, Rect::from_center_size(r.center(), vec2(26.0, 26.0)),
                                                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
@@ -2189,12 +2227,18 @@ impl App {
                     let x0 = track.min.x + (day.lo - week_lo) / span * track.width();
                     let x1 = track.min.x + (day.hi - week_lo) / span * track.width();
                     // 渐变条 #38BDF8 → #FBBF24（C# LinearGradientBrush）
-                    let steps = 24;
+                    let steps = 32;
+                    let bw = x1.max(x0 + 8.0) - x0;
                     for i in 0..steps {
                         let t = i as f32 / steps as f32;
+                        let sx0 = x0 + bw * t;
+                        let sx1 = x0 + bw * (i + 1) as f32 / steps as f32 + 1.0;
+                        // 圆角端：距条端 <4px 的段上下内缩，拼出半圆头
+                        let d = (sx0 - x0).min(x0 + bw - sx1).max(0.0);
+                        let ins = if d < 4.0 { 4.0 - (16.0 - (4.0 - d).powi(2)).max(0.0).sqrt() } else { 0.0 };
                         let seg = Rect::from_min_max(
-                            pos2(x0 + (x1.max(x0 + 8.0) - x0) * t, track.min.y),
-                            pos2(x0 + (x1.max(x0 + 8.0) - x0) * (i + 1) as f32 / steps as f32 + 1.0, track.max.y));
+                            pos2(sx0, track.min.y + ins),
+                            pos2(sx1, track.max.y - ins));
                         p.rect_filled(seg, Rounding::ZERO, Color32::from_rgb(
                             (0x38 as f32 + (0xFB - 0x38) as f32 * t) as u8,
                             (0xBD as f32 + (0xBF - 0xBD) as f32 * t) as u8,
@@ -2525,7 +2569,6 @@ impl App {
             }
             ui.add_space(14.0);
             changed |= toggle_row(ui, "根据专辑颜色自动变色", accent, &mut s.album_color);
-            changed |= toggle_row(ui, "液态玻璃效果", accent, &mut s.liquid_glass);
             changed |= slider_row_accent(ui, "透明度", &mut s.island_opacity, 0.4..=1.0, accent);
 
             ui.add_space(8.0);

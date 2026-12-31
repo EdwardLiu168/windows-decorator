@@ -195,7 +195,7 @@ pub mod imp {
                     }
                 };
                 if msg == WM_TRAY_CB {
-                    match lparam.0 as u32 {
+                    match (lparam.0 as u32) & 0xFFFF { // VERSION_4: 低字事件、高字图标ID，整字匹配右键永远收不到
                         WM_LBUTTONUP => send("expand"),
                         WM_LBUTTONDBLCLK => send("hide"),
                         WM_RBUTTONUP | WM_CONTEXTMENU => {
@@ -220,6 +220,7 @@ pub mod imp {
                                     TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
                                     pt.x, pt.y, 0, hwnd, None);
                                 let _ = DestroyMenu(menu);
+                                let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
                                 match cmd.0 {
                                     1 => send("expand"), 2 => send("hide"),
                                     3 => send("weather"), 4 => send("resource"),

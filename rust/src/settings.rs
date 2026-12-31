@@ -9,7 +9,6 @@ pub struct Settings {
     pub lyric_on_island: bool,        // 词按钮（第 15 条：只留词按钮，无设置开关）
     pub island_color: String,         // #1A1A20
     pub island_opacity: f32,          // 0.95
-    pub liquid_glass: bool,
     pub album_color: bool,            // 专辑自动变色，默认开
     pub greeting_text: String,        // 个性签名，空=自动问候（第 52 条）
     pub expand_mode: String,          // "click" | "hover"（第 30 条）
@@ -38,7 +37,6 @@ pub struct Settings {
     pub hotkey_vk: u32,               // 虚拟键码，默认空格 0x20
     pub autostart: bool,
     pub selected_music_app: String,   // 多音乐选择器锁定目标（第 4/44 条），空=自动
-    pub glass_migrated: bool,         // 液态玻璃恢复迁移标记（旧设置默认关，一次性打开）
 }
 
 impl Default for Settings {
@@ -47,7 +45,6 @@ impl Default for Settings {
             lyric_on_island: true,
             island_color: "#1A1A20".into(),
             island_opacity: 0.95,
-            liquid_glass: true,
             album_color: true,
             greeting_text: String::new(),
             expand_mode: "click".into(),
@@ -76,7 +73,6 @@ impl Default for Settings {
             hotkey_vk: 0x20,
             autostart: false,
             selected_music_app: String::new(),
-            glass_migrated: true,
         }
     }
 }
@@ -89,17 +85,10 @@ fn file_path() -> PathBuf {
 
 impl Settings {
     pub fn load() -> Self {
-        let mut s: Self = std::fs::read_to_string(file_path())
+        let s: Self = std::fs::read_to_string(file_path())
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default();
-        // 旧版 Rust 设置 liquid_glass 默认关，Edward 反馈液态玻璃没了：
-        // 无迁移标记的旧文件一次性打开，之后尊重用户开关
-        if !s.glass_migrated {
-            s.liquid_glass = true;
-            s.glass_migrated = true;
-            s.save();
-        }
         s
     }
     pub fn save(&self) {
