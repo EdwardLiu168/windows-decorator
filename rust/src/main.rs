@@ -91,6 +91,9 @@ struct App {
     storage_text: String,
     expand_started: Option<Instant>,
     pending_album_recalc: bool,
+    title_key: String,
+    title_since: f64,
+    cpu_at: Option<Instant>,
 }
 
 fn hex_color(hex: &str) -> Color32 {
@@ -148,17 +151,26 @@ impl App {
         // 媒体线程：SMTC 轮询 + 切歌取歌词（切歌瞬间清空，绝不串歌 第 75 条）
         let (tx, media_rx) = channel();
         std::thread::spawn(move || {
-            let mut last_key = String::new();
-            let mut lines: std::sync::Arc<std::sync::Mutex<Vec<media::LyricLine>>> =
-                std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+            let mut last_key = String::new();       // 时钟/封面 key（带专辑）
+            let mut lyric_key = String::new();      // 歌词 key（C# 只有 title|artist）
+            // 歌词三态：None=加载中，Some(empty)=确认无歌词，Some(lines)=有歌词。
+            // 旧版一为空就判纯音乐，加载中/失败全误报且永不重试。
+            let mut lines: std::sync::Arc<std::sync::Mutex<Option<Vec<media::LyricLine>>>> =
+                std::sync::Arc::new(std::sync::Mutex::new(Some(Vec::new())));
+            let mut lyric_done_at: Option<Instant> = None;
             let mut last_info: Option<media::MediaInfo> = None;
-            let mut clock_pos = 0.0f64;      // 本地播放时钟（QQ 时间线常冻结，C# 同做法）
+            let mut clock_pos = 0.0f64;
             let mut clock_at = Instant::now();
             let mut last_reported = -1.0f64;
+            // 封面缓存（C# MediaService 73 条）：切歌瞬间缩略图常还是上一首，
+            // 字节相同先占位清空，15s 窗口重读，6s 后仍相同才接受（同专辑连播）
+            let mut cover_key = String::new();
+            let mut cover_changed_at = Instant::now();
+            let mut cover_bytes: Vec<u8> = Vec::new();
+            let mut stale_cover: Option<Vec<u8>> = None;
             loop {
                 let mut info = media::poll_selected(&selected_thread.lock().unwrap().clone());
                 if !info.has_session || info.title.is_empty() {
-                    // 会话消失/暂停抢占：保留上一首为暂停态，播放器不掉（C# 行为）
                     if let Some(prev) = &last_info {
                         info = prev.clone();
                         info.playing = false;
@@ -170,16 +182,51 @@ impl App {
                     clock_pos = info.position_secs;
                     last_reported = info.position_secs;
                     clock_at = Instant::now();
-                    lines = std::sync::Arc::new(std::sync::Mutex::new(Vec::new())); // 切歌清空不串歌
-                    if !info.title.is_empty() {
-                        let (t, a, slot) = (info.title.clone(), info.artist.clone(), lines.clone());
-                        std::thread::spawn(move || {
-                            let fetched = media::fetch_lyrics(&t, &a);
-                            *slot.lock().unwrap() = fetched;
-                        });
+                }
+                // 封面 stale 判定
+                if key != cover_key {
+                    cover_key = key.clone();
+                    cover_changed_at = Instant::now();
+                    let first = std::mem::take(&mut info.cover);
+                    stale_cover = Some(std::mem::replace(&mut cover_bytes, Vec::new()));
+                    cover_bytes = if !first.is_empty()
+                        && stale_cover.as_deref() == Some(&first[..]) {
+                        Vec::new()
+                    } else { first };
+                } else if cover_changed_at.elapsed() < Duration::from_secs(15) {
+                    let fresh = std::mem::take(&mut info.cover);
+                    if !fresh.is_empty() && stale_cover.as_deref() != Some(&fresh[..]) {
+                        cover_bytes = fresh;
+                        stale_cover = None;
+                    } else if cover_bytes.is_empty()
+                        && cover_changed_at.elapsed() > Duration::from_secs(6) {
+                        cover_bytes = if fresh.is_empty() {
+                            stale_cover.take().unwrap_or_default()
+                        } else { fresh };
+                        stale_cover = None;
                     }
                 }
-                // 本地时钟：报告进度跳变才校准，冻结时按真实时间外推
+                info.cover = cover_bytes.clone();
+                // 歌词：切歌清空不串歌（75），失败 20s 后重试（C# 同）
+                let lkey = format!("{}|{}", info.title, info.artist);
+                let need_fetch = if lkey != lyric_key {
+                    lyric_key = lkey;
+                    lyric_done_at = None;
+                    !info.title.is_empty()
+                } else {
+                    let empty_done = matches!(&*lines.lock().unwrap(), Some(l) if l.is_empty());
+                    empty_done && !info.title.is_empty()
+                        && lyric_done_at.map(|t| t.elapsed() > Duration::from_secs(20)).unwrap_or(false)
+                };
+                if need_fetch {
+                    lines = std::sync::Arc::new(std::sync::Mutex::new(None));
+                    let (t, a, slot) = (info.title.clone(), info.artist.clone(), lines.clone());
+                    std::thread::spawn(move || {
+                        let fetched = media::fetch_lyrics(&t, &a);
+                        *slot.lock().unwrap() = Some(fetched);
+                    });
+                    lyric_done_at = Some(Instant::now());
+                }
                 if (info.position_secs - last_reported).abs() > 2.0 {
                     clock_pos = info.position_secs;
                     clock_at = Instant::now();
@@ -191,19 +238,24 @@ impl App {
                     clock_pos = info.position_secs;
                     clock_at = Instant::now();
                 }
-                let cur_lines = lines.lock().unwrap();
-                if cur_lines.is_empty() {
-                    info.lyric = if info.has_session && !info.title.is_empty() {
-                        "纯音乐 / 暂无歌词".into()
-                    } else { String::new() };
-                } else {
-                    let (text, start, next) =
-                        media::current_line_timed(&cur_lines, info.position_secs);
-                    info.lyric = text;
-                    info.lyric_start = start;
-                    info.lyric_next = next;
+                {
+                    let cur = lines.lock().unwrap();
+                    match &*cur {
+                        None => { info.lyric.clear(); info.lyric_no_lyrics = false; }
+                        Some(l) if l.is_empty() => {
+                            info.lyric.clear();
+                            info.lyric_no_lyrics = info.has_session && !info.title.is_empty();
+                        }
+                        Some(l) => {
+                            let (text, start, next) =
+                                media::current_line_timed(l, info.position_secs);
+                            info.lyric = text;
+                            info.lyric_start = start;
+                            info.lyric_next = next;
+                            info.lyric_no_lyrics = false;
+                        }
+                    }
                 }
-                drop(cur_lines);
                 if info.has_session && !info.title.is_empty() { last_info = Some(info.clone()); }
                 if tx.send(info).is_err() { break; }
                 std::thread::sleep(Duration::from_millis(400));
@@ -332,6 +384,9 @@ impl App {
             storage_text: String::new(),
             expand_started: None,
             pending_album_recalc: false,
+            title_key: String::new(),
+            title_since: 0.0,
+            cpu_at: None,
         }
     }
 
@@ -406,6 +461,7 @@ impl App {
     }
 
     fn set_expanded(&mut self, on: bool) {
+        if on && !self.expanded { self.title_key.clear(); } // 展开从歌名头停起
         self.expanded = on;
         if !on { self.page = Page::Main; self.sort_open = false; }
     }
@@ -427,15 +483,19 @@ fn install_fonts(ctx: &egui::Context) {
                 fonts.font_data.insert(name.into(), egui::FontData::from_owned(bytes).into());
             }
         }
-        if let Ok(bytes) = std::fs::read(format!(r"{windir}\Fonts\consola.ttf")) {
-            fonts.font_data.insert("consolas".into(), egui::FontData::from_owned(bytes).into());
+        // 数字字体对齐 C#（YaHei UI, Segoe UI + SemiBold + Tabular）：
+        // Segoe UI Semibold 数字等宽又好看，别用 Consolas 等宽体（Edward 说太丑）
+        for (name, file) in [("segoe-sb", "seguisb.ttf"), ("segoe", "segoeui.ttf")] {
+            if let Ok(bytes) = std::fs::read(format!(r"{windir}\Fonts\{file}")) {
+                fonts.font_data.insert(name.into(), egui::FontData::from_owned(bytes).into());
+            }
         }
         if fonts.font_data.contains_key("yahei") {
             fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "yahei".into());
-            // 等宽数字（第 12 条）：Monospace 优先 Consolas（tabular），中文回退雅黑
+            // 等宽数字（第 12 条）：Segoe UI 数字 tabular，中文回退雅黑
             let mono = fonts.families.entry(egui::FontFamily::Monospace).or_default();
             mono.insert(0, "yahei".into());
-            if fonts.font_data.contains_key("consolas") { mono.insert(0, "consolas".into()); }
+            if fonts.font_data.contains_key("segoe") { mono.insert(0, "segoe".into()); }
         }
         // bold 家族必须永远存在，否则所有粗体字变问号
         let mut bold_fam: Vec<String> = Vec::new();
@@ -445,6 +505,22 @@ fn install_fonts(ctx: &egui::Context) {
             bold_fam = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
         }
         fonts.families.insert(egui::FontFamily::Name("bold".into()), bold_fam);
+        // digits 家族：Segoe UI Semibold（C# 时钟 15 SemiBold Tabular），回退雅黑粗体
+        let mut digits_fam: Vec<String> = Vec::new();
+        if fonts.font_data.contains_key("segoe-sb") { digits_fam.push("segoe-sb".into()); }
+        if fonts.font_data.contains_key("segoe") { digits_fam.push("segoe".into()); }
+        if fonts.font_data.contains_key("yahei-bold") { digits_fam.push("yahei-bold".into()); }
+        if fonts.font_data.contains_key("yahei") { digits_fam.push("yahei".into()); }
+        if digits_fam.is_empty() {
+            digits_fam = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+        }
+        fonts.families.insert(egui::FontFamily::Name("digits".into()), digits_fam);
+    }
+    #[cfg(not(windows))]
+    {
+        let fam = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+        fonts.families.insert(egui::FontFamily::Name("bold".into()), fam.clone());
+        fonts.families.insert(egui::FontFamily::Name("digits".into()), fam);
     }
     ctx.set_fonts(fonts);
 }
@@ -453,9 +529,21 @@ fn bold(size: f32) -> FontId {
     FontId::new(size, egui::FontFamily::Name("bold".into()))
 }
 fn font(size: f32) -> FontId { FontId::proportional(size) }
+/// 数字字体（C# SemiBold Tabular）：时钟/百分比/资源数字统一走这里
+fn digits(size: f32) -> FontId {
+    FontId::new(size, egui::FontFamily::Name("digits".into()))
+}
 
 fn text_w(p: &egui::Painter, text: &str, f: FontId) -> f32 {
     p.layout_no_wrap(text.to_string(), f, Color32::WHITE).size().x
+}
+
+fn ellipsize(p: &egui::Painter, text: &str, f: FontId, max_w: f32) -> String {
+    if max_w <= 0.0 { return String::new(); }
+    if text_w(p, text, f.clone()) <= max_w { return text.to_string(); }
+    let mut s = text.to_string();
+    while !s.is_empty() && text_w(p, &format!("{s}…"), f.clone()) > max_w { s.pop(); }
+    format!("{s}…")
 }
 
 
@@ -775,7 +863,7 @@ impl eframe::App for App {
         // 插拔通知（第 82/84 条）：AC 状态变化推小岛，3.5 秒消失
         if let Some((ac, pct)) = power_status() {
             if let Some(prev) = self.power_ac {
-                if prev != ac && self.warning_active().is_none() {
+                if prev != ac {
                     self.power_notice = Some((
                         if ac { format!("正在充电 {pct}") } else { format!("断开电源 {pct}") },
                         Instant::now(),
@@ -788,24 +876,40 @@ impl eframe::App for App {
             self.power_notice = None;
         }
 
-        // 专辑封面色（第 10/41/73 条）：封面变化时提取主色，背景 700ms 渐变
-        if !self.media.cover.is_empty() {
+        // 专辑封面色（第 10/41/73 条）：解码成功才消费 hash（旧版先更新 hash，
+        // JPEG 解码失败后同封面永不再试）；灰阶封面全像素平均兜底不沿用上一首色
+        if self.media.cover.is_empty() {
+            if self.cover_hash != 0 {
+                self.cover_hash = 0;
+                self.album_raw = None;
+                self.album_bg = None;
+                self.album_accent = None;
+            }
+        } else {
             let hash = self.media.cover.iter().fold(1469598103934665603u64,
                 |h, b| (h ^ *b as u64).wrapping_mul(1099511628211));
             if hash != self.cover_hash {
-                self.cover_hash = hash;
-                if let Ok(img) = image::load_from_memory(&self.media.cover) {
-                    let small = img.resize_exact(32, 32, image::imageops::FilterType::Triangle).to_rgb8();
-                    let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
-                    for px in small.pixels() {
-                        let (mx, mn) = (*px.0.iter().max().unwrap(), *px.0.iter().min().unwrap());
-                        if mx - mn < 30 { continue; }
-                        r += px.0[0] as u32; g += px.0[1] as u32; b += px.0[2] as u32; n += 1;
-                    }
-                    if n > 0 {
-                        self.album_raw = Some(((r / n) as f32, (g / n) as f32, (b / n) as f32));
+                match image::load_from_memory(&self.media.cover) {
+                    Ok(img) => {
+                        self.cover_hash = hash;
+                        let small = img.resize_exact(32, 32, image::imageops::FilterType::Triangle).to_rgb8();
+                        let (mut r, mut g, mut b, mut n) = (0u32, 0u32, 0u32, 0u32);
+                        let (mut ar, mut ag, mut ab) = (0u32, 0u32, 0u32);
+                        for px in small.pixels() {
+                            ar += px.0[0] as u32; ag += px.0[1] as u32; ab += px.0[2] as u32;
+                            let (mx, mn) = (*px.0.iter().max().unwrap(), *px.0.iter().min().unwrap());
+                            if mx - mn < 30 { continue; }
+                            r += px.0[0] as u32; g += px.0[1] as u32; b += px.0[2] as u32; n += 1;
+                        }
+                        let total = (small.width() * small.height()).max(1);
+                        self.album_raw = Some(if n > 0 {
+                            ((r / n) as f32, (g / n) as f32, (b / n) as f32)
+                        } else {
+                            ((ar / total) as f32, (ag / total) as f32, (ab / total) as f32)
+                        });
                         self.apply_album_raw();
                     }
+                    Err(e) => eprintln!("[cover] decode failed ({} bytes): {e}", self.media.cover.len()),
                 }
             }
         }
@@ -844,7 +948,7 @@ impl eframe::App for App {
         } else { self.expand_started = None; }
         let animating = self.spring_p != target;
         // 满帧动画；静止 50ms 刷新（胶囊图标动画/托盘/穿透判定，第 53 条）
-        if animating || self.media.playing {
+        if animating || self.media.playing || self.power_notice.is_some() {
             ctx.request_repaint();
         } else {
             ctx.request_repaint_after(Duration::from_millis(50));
@@ -1030,6 +1134,11 @@ impl eframe::App for App {
                     }
                 }
 
+                // 电源通知（82/84）：展开/紧凑态也推（旧版只画在小胶囊，
+                // 展开时插拔通知被吞、3.5s 后过期消失，看起来弹窗没了）
+                if (compact || p >= 0.65) && self.power_notice.is_some() {
+                    self.draw_power_notice_overlay(ui, island);
+                }
                 if !self.s.first_run_done && self.expanded {
                     self.draw_first_run(ui, island);
                 }
@@ -1054,14 +1163,14 @@ impl App {
         }
         p.text(pos2(island.center().x + 16.0, island.center().y), Align2::CENTER_CENTER,
                format!("{:02}:{:02}", d.hour, d.minute),
-               FontId::monospace(15.0), Color32::WHITE);
+               digits(15.0), Color32::WHITE);
     }
     /// 胶囊自适应宽度（第 7 条）：按内容实测，夹 210..520
     fn capsule_width(&self, ctx: &egui::Context) -> f32 {
         let p = ctx.layer_painter(egui::LayerId::background());
         let d = calendar::now_local();
         let clock = format!("{:02}:{:02}", d.hour, d.minute);
-        let mut w = 36.0 + text_w(&p, &clock, bold(15.0));
+        let mut w = 36.0 + text_w(&p, &clock, digits(15.0));
         if let Some(warn) = self.warning_active() {
             if self.s.warning_top_priority || !self.media.playing {
                 return (120.0 + text_w(&p, &warn, font(13.0))).clamp(210.0, 520.0);
@@ -1074,9 +1183,39 @@ impl App {
             w += 34.0 + text_w(&p, &self.media.lyric, font(self.s.lyric_font_size)).min(300.0);
         } else if let Some(wx) = &self.weather {
             w += 28.0 + text_w(&p, &format!("{}°C {}", wx.temp.round() as i32, wx.text), bold(13.0));
-            if self.media.playing { w += 24.0; }
+        } else {
+            w += 62.0; // --°C 占位
         }
+        if self.media.playing { w += 30.0; } // 音乐符预留（所有状态，别被挤掉）
         w.clamp(210.0, 520.0)
+    }
+
+
+    /// 电源通知浮层（展开/紧凑态）：顶部居中药丸，弹簧过冲弹出（82/84）
+    fn draw_power_notice_overlay(&mut self, ui: &mut egui::Ui, island: Rect) {
+        let Some((notice, at)) = self.power_notice.clone() else { return };
+        let p = ui.painter().clone();
+        let t = at.elapsed().as_secs_f32();
+        // 弹出过冲：0->1.12->1（约 0.35s），消失前 0.3s 淡出
+        let pop = if t < 0.35 {
+            let x = t / 0.35;
+            1.0 + 0.12 * (x * std::f32::consts::PI).sin() * (1.0 - x)
+        } else { 1.0 };
+        let alpha = if t > 3.2 { ((3.5 - t) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
+        let tw = text_w(&p, &notice, font(14.0));
+        let w = (tw + 64.0) * pop;
+        let rect = Rect::from_center_size(
+            pos2(island.center().x, island.min.y + 24.0), vec2(w, 36.0 * pop));
+        p.rect_filled(rect, Rounding::same(18),
+                      Color32::from_rgba_unmultiplied(0x1A, 0x1A, 0x20, (235.0 * alpha) as u8));
+        p.rect_stroke(rect, Rounding::same(18),
+                      Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, (64.0 * alpha) as u8)),
+                      egui::StrokeKind::Inside);
+        let ac = self.power_ac.unwrap_or(false);
+        self.draw_battery_tex(ui, pos2(rect.min.x + 22.0, rect.center().y), 24.0, ac,
+                     power_status().map(|(_, v)| v).unwrap_or(0));
+        p.text(pos2(rect.min.x + 40.0, rect.center().y), Align2::LEFT_CENTER, &notice,
+               font(14.0), Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * alpha) as u8));
     }
 
     fn draw_capsule(&mut self, ui: &mut egui::Ui, island: Rect, time: f64) {
@@ -1138,9 +1277,9 @@ impl App {
         }
         // 中：时间（等宽数字不抖，第 12 条）
         let clock = format!("{:02}:{:02}", d.hour, d.minute);
-        let clock_w = text_w(&p, &clock, FontId::monospace(15.0));
+        let clock_w = text_w(&p, &clock, digits(15.0));
         let clock_x = if lyric_mode { x + clock_w / 2.0 } else { island.center().x };
-        p.text(pos2(clock_x, cy), Align2::CENTER_CENTER, &clock, FontId::monospace(15.0), Color32::WHITE);
+        p.text(pos2(clock_x, cy), Align2::CENTER_CENTER, &clock, digits(15.0), Color32::WHITE);
 
         if lyric_mode {
             // 歌词基线与时间对齐（第 89 条）：同字号行高、左对齐滚动区
@@ -1161,10 +1300,11 @@ impl App {
                     &self.media.lyric, font((self.s.lyric_font_size - 1.0).max(11.0)),
                     self.album_accent.unwrap_or(Color32::from_rgb(0x7D, 0xD3, 0xFC)));
         }
-        // 右：音乐符脉冲（播放时）
+        // 右：音乐符脉冲（播放时，C# MusicNoteText ♪ 17px accent 色脉冲；
+        // 最后画保证不被歌词盖住，右距留够不贴边截断）
         if self.media.playing {
-            let pulse = 0.75 + 0.25 * (time * 4.0).sin() as f32;
-            draw_note(&p, pos2(island.max.x - 24.0, cy), 17.0, with_alpha(accent, pulse));
+            let pulse = 0.8 + 0.2 * (time * 4.0).sin() as f32;
+            draw_note(&p, pos2(island.max.x - 23.0, cy), 19.0, with_alpha(accent, pulse));
         }
     }
 
@@ -1273,26 +1413,50 @@ impl App {
                     pos2(cover.max.x - 6.0, cover.max.y - 6.0), vec2(22.0, 22.0)), k, b64);
             }
             let tx = cover.max.x + 14.0;
-            // 歌名尾接首无缝跑马灯（第 56 条）
-            let title_clip = Rect::from_min_max(pos2(tx, row.min.y), pos2(row.max.x - 220.0, row.min.y + 24.0));
+            // 控制区总宽 220（C# 列 48/48/48/62+边距），三行共用右界不侵入按钮
+            let text_right = (row.max.x - 220.0).max(tx);
+            let avail = text_right - tx;
+            // 歌名跑马灯：切歌/展开重置相位、首停 0.8s（旧版用全局时钟，
+            // 打开瞬间歌名头已滚出左界，看起来左截断；对齐 C# SetMarqueeText）
+            let tkey = format!("{}|{}", self.media.title, self.media.artist);
+            if self.title_key != tkey {
+                self.title_key = tkey;
+                self.title_since = time;
+            }
+            let title_clip = Rect::from_min_max(pos2(tx, row.min.y), pos2(text_right, row.min.y + 24.0));
             let pc = p.with_clip_rect(title_clip);
             let tw = text_w(&pc, &self.media.title, bold(17.0));
-            let off = if tw > title_clip.width() {
-                // 首停约 0.8s 再滚（第 45/56 条）
-                -(((time * 40.0) % (tw + 64.0) as f64) as f32 - 32.0).max(0.0)
+            let off = if tw > avail && avail > 24.0 {
+                let cycle = 0.8 + (tw + 32.0) as f64 / 40.0;
+                let phase = (time - self.title_since).max(0.0) % cycle;
+                if phase < 0.8 { 0.0 }
+                else { -(((phase - 0.8) * 40.0) as f32).min(tw + 32.0) }
             } else { 0.0 };
-            for k in 0..2 {
-                pc.text(pos2(tx + off + k as f32 * (tw + 32.0), row.min.y + 12.0),
-                        Align2::LEFT_CENTER, &self.media.title, bold(17.0), Color32::WHITE);
+            if avail > 24.0 {
+                for k in 0..2 {
+                    pc.text(pos2(tx + off + k as f32 * (tw + 32.0), row.min.y + 12.0),
+                            Align2::LEFT_CENTER, &self.media.title, bold(17.0), Color32::WHITE);
+                }
             }
-            p.text(pos2(tx, row.min.y + 33.0), Align2::LEFT_CENTER, &self.media.artist,
-                   font(12.0), Color32::from_rgba_unmultiplied(255, 255, 255, 153));
-            let lyric = if self.media.lyric.is_empty() { "—".to_string() } else { self.media.lyric.clone() };
+            // 歌手 clip+省略号（C# CharacterEllipsis；旧版未裁剪压到控制按钮）
+            let artist_clip = Rect::from_min_max(
+                pos2(tx, row.min.y + 24.0), pos2(text_right, row.min.y + 42.0));
+            let apc = p.with_clip_rect(artist_clip);
+            let artist = ellipsize(&apc, &self.media.artist, font(12.0), avail);
+            apc.text(pos2(tx, row.min.y + 33.0), Align2::LEFT_CENTER, artist,
+                     font(12.0), Color32::from_rgba_unmultiplied(255, 255, 255, 153));
+            // 歌词行：有歌词显示歌词；确认无歌词才显示纯音乐文案（只在展开页，
+            // 不进胶囊）；加载中空白（对齐 C#）
+            let lyric = if !self.media.lyric.is_empty() {
+                self.media.lyric.clone()
+            } else if self.media.lyric_no_lyrics {
+                "纯音乐 / 暂无歌词".to_string()
+            } else { String::new() };
             let lclip = Rect::from_min_max(pos2(tx, row.min.y + 42.0),
-                                           pos2(row.max.x - 220.0, row.min.y + 64.0));
+                                           pos2(text_right, row.min.y + 64.0));
             let lpc = p.with_clip_rect(lclip);
             let lw2 = text_w(&lpc, &lyric, font(self.s.lyric_font_size));
-            let loff = if lw2 > lclip.width() {
+            let loff = if lw2 > lclip.width() && !self.media.lyric.is_empty() {
                 let span = (self.media.lyric_next - self.media.lyric_start).max(1.0);
                 let elapsed = (self.media.position_secs - self.media.lyric_start - 0.8).max(0.0);
                 let prog = (elapsed / (span - 0.8).max(0.5)).clamp(0.0, 1.0) as f32;
@@ -1304,7 +1468,7 @@ impl App {
             // 控制键：上一首/播放暂停/下一首/词（52 列宽，第 2/3/28 条对齐）
             let kinds = ["prev", if self.media.playing { "pause" } else { "play" }, "next"];
             for i in 0..3 {
-                let c = pos2(row.max.x - 190.0 + i as f32 * 48.0, row.center().y);
+                let c = pos2(row.max.x - 186.0 + i as f32 * 48.0, row.center().y);
                 let r = Rect::from_center_size(c, vec2(48.0, 48.0));
                 let resp = ui.interact(r, egui::Id::new(("ctl", i)), Sense::click());
                 let scale = if resp.is_pointer_button_down_on() { 0.88 } else { 1.0 };
@@ -1402,7 +1566,7 @@ impl App {
                 "--%".to_string()
             } else { format!("{}%", (*val * 100.0) as i32) };
             p.text(pos2(x + card_w - 4.0, y + 6.0), Align2::RIGHT_CENTER,
-                   label_pct, FontId::monospace(11.0), muted);
+                   label_pct, digits(11.0), muted);
             let rect = Rect::from_min_size(pos2(x, y + 14.0), vec2(card_w - 4.0, 22.0));
             if draw_slider(ui, rect, val, 0.0..=1.0, accent) {
                 // 真实系统控制（第 5/17 条）
@@ -1460,14 +1624,21 @@ impl App {
             rows.truncate(12);
             self.proc_rows = rows;
         }
-        if let Some((idle, total)) = cpu_times() {
-            if let Some((pi, pt)) = self.cpu_prev {
-                let dt = total.saturating_sub(pt);
-                if dt > 0 {
-                    self.cpu_pct = 100.0 * (1.0 - idle.saturating_sub(pi) as f32 / dt as f32);
+        // CPU 采样 >=800ms 门控（C# SystemMonitor 同节奏）：旧版每帧重置基线，
+        // GetSystemTimes 粒度约 15.6ms，满帧窗口整段 idle 算出恒 0%
+        if self.cpu_at.map(|t| t.elapsed() > Duration::from_millis(800)).unwrap_or(true) {
+            self.cpu_at = Some(Instant::now());
+            if let Some((idle, total)) = cpu_times() {
+                if let Some((pi, pt)) = self.cpu_prev {
+                    let dt = total.saturating_sub(pt);
+                    if dt > 0 {
+                        self.cpu_pct = (100.0
+                            * (1.0 - idle.saturating_sub(pi) as f64 / dt as f64))
+                            .clamp(0.0, 100.0) as f32;
+                    }
                 }
+                self.cpu_prev = Some((idle, total));
             }
-            self.cpu_prev = Some((idle, total));
         }
     }
 }
@@ -1904,9 +2075,9 @@ impl App {
                             ui.label(egui::RichText::new(&row.name).size(12.0).color(Color32::WHITE));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 ui.label(egui::RichText::new(format!("{:.0} MB", row.mem_mb))
-                                    .font(FontId::monospace(12.0)).color(Color32::WHITE));
+                                    .font(digits(12.0)).color(Color32::WHITE));
                                 ui.label(egui::RichText::new(format!("{:.1}%", row.cpu))
-                                    .font(FontId::monospace(12.0))
+                                    .font(digits(12.0))
                                     .color(Color32::from_rgb(0xAA, 0xB4, 0xC4)));
                             });
                         });

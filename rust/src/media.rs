@@ -14,6 +14,7 @@ pub struct MediaInfo {
     pub sessions: Vec<(String, bool)>, // (app_id, playing) 多音乐选择器（第 4 条）
     pub lyric_start: f64,
     pub lyric_next: f64,
+    pub lyric_no_lyrics: bool, // 确认无歌词才 true；加载中 false（展开页才显示纯音乐文案）
 }
 
 #[cfg(windows)]
@@ -51,19 +52,7 @@ pub fn poll_selected(selected: &str) -> MediaInfo {
         info.artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
         info.album = props.AlbumTitle().map(|s| s.to_string()).unwrap_or_default();
         if let Ok(thumb) = props.Thumbnail() {
-            if let Ok(stream) = thumb.OpenReadAsync().and_then(|op| op.get()) {
-                use windows::Storage::Streams::{DataReader, InputStreamOptions};
-                let size = stream.Size().unwrap_or(0) as u32;
-                if size > 0 && size < 4_000_000 {
-                    if let Ok(reader) = DataReader::CreateDataReader(&stream) {
-                        if reader.LoadAsync(size).and_then(|op| op.get()).is_ok() {
-                            let mut buf = vec![0u8; size as usize];
-                            if reader.ReadBytes(&mut buf).is_ok() { info.cover = buf; }
-                        }
-                    }
-                }
-                let _ = InputStreamOptions::None;
-            }
+            info.cover = read_cover(&thumb);
         }
     }
     if let Ok(pb) = session.GetPlaybackInfo() {
@@ -76,6 +65,29 @@ pub fn poll_selected(selected: &str) -> MediaInfo {
         if let Ok(d) = tl.EndTime() { info.duration_secs = d.Duration as f64 / 10_000_000.0; }
     }
     info
+}
+
+
+/// 对齐 C# ReadCoverAsync：GetInputStreamAt(0) 从头读、循环读满、不用 4MB 上限卡高清封面
+#[cfg(windows)]
+fn read_cover(thumb: &windows::Storage::Streams::IRandomAccessStreamReference) -> Vec<u8> {
+    use windows::Storage::Streams::DataReader;
+    let Ok(stream) = thumb.OpenReadAsync().and_then(|op| op.get()) else { return Vec::new() };
+    let size = stream.Size().unwrap_or(0);
+    if size == 0 || size > 16_000_000 { return Vec::new(); }
+    let Ok(input) = stream.GetInputStreamAt(0) else { return Vec::new() };
+    let Ok(reader) = DataReader::CreateDataReader(&input) else { return Vec::new() };
+    let mut buf = vec![0u8; size as usize];
+    let mut off = 0usize;
+    while off < buf.len() {
+        let want = (buf.len() - off).min(65_536) as u32;
+        let loaded = reader.LoadAsync(want).and_then(|op| op.get()).unwrap_or(0);
+        if loaded == 0 { break; }
+        let take = (loaded as usize).min(buf.len() - off);
+        if reader.ReadBytes(&mut buf[off..off + take]).is_err() { break; }
+        off += take;
+    }
+    if off == buf.len() { buf } else { Vec::new() }
 }
 
 #[cfg(not(windows))]
@@ -139,7 +151,11 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
             rest = &rest[end + 1..];
         }
         let text = rest.trim().to_string();
-        if !text.is_empty() {
+        let credit = ["词：", "曲：", "编曲：", "制作人：", "混音：", "母带：", "录音：",
+                      "和声：", "吉他：", "贝斯：", "鼓：", "弦乐：", "OP：", "SP：",
+                      "词:", "曲:", "编曲:", "制作人:"]
+            .iter().any(|p| text.starts_with(p));
+        if !text.is_empty() && !credit {
             for t in times { out.push(LyricLine { t, text: text.clone() }); }
         }
     }
@@ -161,50 +177,86 @@ pub fn current_line_timed(lines: &[LyricLine], pos: f64) -> (String, f64, f64) {
     cur
 }
 
-fn get_text(url: &str) -> Option<String> {
-    ureq::get(url)
+fn get_text(url: &str, referer: &str) -> Option<String> {
+    match crate::weather::agent().get(url)
         .set("User-Agent", "Mozilla/5.0")
-        .set("Referer", "https://y.qq.com/")
-        .timeout(std::time::Duration::from_secs(6))
-        .call().ok()?.into_string().ok()
+        .set("Referer", referer)
+        .call()
+    {
+        Ok(resp) => resp.into_string().ok(),
+        Err(e) => { eprintln!("[lyric] GET {url} failed: {e}"); None }
+    }
+}
+
+fn first_artist(artist: &str) -> &str {
+    artist.split(['/', '、', ',']).next().unwrap_or(artist).trim()
 }
 
 /// QQ 音乐优先（第 83 条）：smartbox 搜 mid → 歌词接口
 fn fetch_qq(title: &str, artist: &str) -> Option<Vec<LyricLine>> {
-    let q = crate::weather::urlencode(&format!("{title} {artist}"));
+    let q = crate::weather::urlencode(&format!("{title} {}", first_artist(artist)));
     let search = get_text(&format!(
-        "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?key={q}&format=json"))?;
+        "https://c.y.qq.com/splcloud/fcgi-bin/smartbox_new.fcg?is_xml=0&format=json&key={q}"),
+        "https://y.qq.com/")?;
     let v: serde_json::Value = serde_json::from_str(&search).ok()?;
-    let mid = v["data"]["song"]["itemlist"][0]["mid"].as_str()?.to_string();
+    let items = v["data"]["song"]["itemlist"].as_array()?;
+    if items.is_empty() { return None; }
+    // 对齐 C#：优先歌名互含的匹配，别拿伴奏/翻唱第一条
+    let mid = items.iter()
+        .find(|it| {
+            let name = it["name"].as_str().unwrap_or("");
+            !name.is_empty() && (name.contains(title) || title.contains(name))
+        })
+        .or_else(|| items.first())
+        .and_then(|it| it["mid"].as_str())?.to_string();
+    if mid.is_empty() { return None; }
     let lyric = get_text(&format!(
-        "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid={mid}&format=json&nobase64=1"))?;
+        "https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg?songmid={mid}&format=json&nobase64=1"),
+        "https://y.qq.com/")?;
     let v: serde_json::Value = serde_json::from_str(&lyric).ok()?;
     let lrc = v["lyric"].as_str()?;
+    if lrc.trim().is_empty() { return None; }
     let lines = parse_lrc(lrc);
     if lines.is_empty() { None } else { Some(lines) }
 }
 
 fn fetch_netease(title: &str, artist: &str) -> Option<Vec<LyricLine>> {
-    let q = crate::weather::urlencode(&format!("{title} {artist}"));
+    let q = crate::weather::urlencode(&format!("{title} {}", first_artist(artist)));
     let search = get_text(&format!(
-        "https://music.163.com/api/cloudsearch/pc?s={q}&type=1&limit=1"))?;
+        "https://music.163.com/api/cloudsearch/pc?s={q}&type=1&limit=5"),
+        "https://music.163.com/")?;
     let v: serde_json::Value = serde_json::from_str(&search).ok()?;
-    let id = v["result"]["songs"][0]["id"].as_i64()?;
-    let lyric = get_text(&format!("https://music.163.com/api/song/lyric?id={id}&lv=1"))?;
-    let v: serde_json::Value = serde_json::from_str(&lyric).ok()?;
-    let lines = parse_lrc(v["lrc"]["lyric"].as_str()?);
-    if lines.is_empty() { None } else { Some(lines) }
+    let songs = v["result"]["songs"].as_array()?;
+    // 对齐 C#：逐首试到有歌词为止
+    for song in songs {
+        let Some(id) = song["id"].as_i64() else { continue };
+        let Some(lyric) = get_text(&format!(
+            "https://music.163.com/api/song/lyric?id={id}&lv=1&kv=1&tv=-1"),
+            "https://music.163.com/") else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&lyric) else { continue };
+        let Some(lrc) = v["lrc"]["lyric"].as_str() else { continue };
+        if lrc.trim().is_empty() { continue; }
+        let lines = parse_lrc(lrc);
+        if !lines.is_empty() { return Some(lines); }
+    }
+    None
 }
 
 fn fetch_lrclib(title: &str, artist: &str) -> Option<Vec<LyricLine>> {
     let url = format!(
         "https://lrclib.net/api/search?track_name={}&artist_name={}",
-        crate::weather::urlencode(title), crate::weather::urlencode(artist));
-    let text = get_text(&url)?;
+        crate::weather::urlencode(title),
+        crate::weather::urlencode(first_artist(artist)));
+    let text = get_text(&url, "https://lrclib.net/")?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let lrc = v[0]["syncedLyrics"].as_str()?;
-    let lines = parse_lrc(lrc);
-    if lines.is_empty() { None } else { Some(lines) }
+    // 对齐 C#：遍历找第一条有 syncedLyrics 的
+    for item in v.as_array()? {
+        let Some(lrc) = item["syncedLyrics"].as_str() else { continue };
+        if lrc.trim().is_empty() { continue; }
+        let lines = parse_lrc(lrc);
+        if !lines.is_empty() { return Some(lines); }
+    }
+    None
 }
 
 pub fn fetch_lyrics(title: &str, artist: &str) -> Vec<LyricLine> {

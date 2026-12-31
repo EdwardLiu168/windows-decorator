@@ -133,7 +133,15 @@ pub mod imp {
                 EOAC_NONE, None);
             let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
             let ns = windows::core::BSTR::from("root\\WMI");
-            locator.ConnectServer(&ns, None, None, None, 0, None, None).ok()
+            let svc = locator.ConnectServer(&ns, None, None, None, 0, None, None).ok()?;
+            // 关键：WMI 要求代理 impersonation>=IMPERSONATE，否则 ExecQuery 拒绝访问。
+            // CoInitializeSecurity 进程级只能成功一次且常输给媒体/音量线程（RPC_E_TOO_LATE），
+            // 必须对每个代理 CoSetProxyBlanket（C# System.Management 内部替你做了）。
+            let hr = CoSetProxyBlanket(&svc, 10 /* RPC_C_AUTHN_WINNT */, 0 /* RPC_C_AUTHZ_NONE */,
+                PCWSTR::null(), RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
+                None, EOAC_NONE);
+            if hr.is_err() { eprintln!("[brightness] CoSetProxyBlanket failed: {hr:?}"); }
+            Some(svc)
         }
     }
     fn wmi_query_first(svc: &windows::Win32::System::Wmi::IWbemServices, wql: &str)
@@ -147,7 +155,9 @@ pub mod imp {
                 WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None).ok()?;
             let mut objs = [None];
             let mut returned = 0u32;
-            let _ = en.Next(2000, &mut objs, &mut returned);
+            // WBEM_INFINITE=-1：冷启动枚举可能超 2 秒，超时别当无对象
+            let hr = en.Next(-1, &mut objs, &mut returned);
+            if hr.is_err() { eprintln!("[brightness] WMI Next failed: {hr:?}"); return None; }
             if returned == 0 { return None; }
             objs[0].take()
         }
@@ -166,6 +176,30 @@ pub mod imp {
             .or_else(|| wmi_query_first(&svc, "SELECT CurrentBrightness FROM WmiMonitorBrightness"))?;
         variant_u8(&obj, "CurrentBrightness").map(|v| v as f32 / 100.0)
     }
+
+    /// 读 WmiMonitorBrightness.Level 档位数组（VT_ARRAY|VT_UI1）
+    fn brightness_levels(svc: &windows::Win32::System::Wmi::IWbemServices) -> Option<Vec<u8>> {
+        let obj = wmi_query_first(svc, "SELECT Level FROM WmiMonitorBrightness WHERE Active=TRUE")
+            .or_else(|| wmi_query_first(svc, "SELECT Level FROM WmiMonitorBrightness"))?;
+        unsafe {
+            let mut var = windows::core::VARIANT::default();
+            obj.Get(PCWSTR(wide("Level").as_ptr()), 0, &mut var, None, None).ok()?;
+            // VARIANT(VT_ARRAY|VT_UI1) -> SAFEARRAY 手动读
+            use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayGetUBound, SafeArrayUnaccessData};
+            let inner = var.as_raw().Anonymous.Anonymous;
+            if inner.vt & 0x2000 == 0 { return None; } // VT_ARRAY
+            let parray = inner.Anonymous.parray as *const windows::Win32::System::Com::SAFEARRAY;
+            if parray.is_null() { return None; }
+            let ubound = SafeArrayGetUBound(parray, 1).ok()?;
+            if ubound < 0 { return None; }
+            let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
+            SafeArrayAccessData(parray, &mut data).ok()?;
+            let levels = std::slice::from_raw_parts(
+                data as *const u8, (ubound + 1) as usize).to_vec();
+            let _ = SafeArrayUnaccessData(parray);
+            if levels.is_empty() { None } else { Some(levels) }
+        }
+    }
     pub fn brightness_set(v: f32) {
         use windows::Win32::System::Wmi::*;
         let Some(svc) = wmi_connect() else { return };
@@ -183,12 +217,18 @@ pub mod imp {
                              &mut in_class, std::ptr::null_mut()).is_err() { return; }
             let Some(in_class) = in_class else { return };
             let Ok(in_inst) = in_class.SpawnInstance(0) else { return };
-            let put = |name: &str, val: i32| {
-                let var = windows::core::VARIANT::from(val);
-                let _ = in_inst.Put(PCWSTR(wide(name).as_ptr()), 0, &var, 0);
-            };
-            put("Timeout", 1);
-            put("Brightness", (v.clamp(0.0, 1.0) * 100.0).round() as i32);
+            // Level 档位吸附（第 17 条 C# 同逻辑）：任意值很多笔记本驱动会忽略
+            let target = (v.clamp(0.0, 1.0) * 100.0).round() as i32;
+            let snapped = brightness_levels(&svc)
+                .and_then(|levels| levels.into_iter()
+                    .min_by_key(|l| (*l as i32 - target).abs()))
+                .map(|l| l as i32)
+                .unwrap_or(target);
+            // 类型对齐 C#：Timeout 是 uint32、Brightness 是 uint8，i32 会 TYPE_MISMATCH
+            let var_t = windows::core::VARIANT::from(1u32);
+            let _ = in_inst.Put(PCWSTR(wide("Timeout").as_ptr()), 0, &var_t, 0);
+            let var_b = windows::core::VARIANT::from(snapped.clamp(0, 100) as u8);
+            let _ = in_inst.Put(PCWSTR(wide("Brightness").as_ptr()), 0, &var_b, 0);
             let method = windows::core::BSTR::from("WmiSetBrightness");
             let _ = svc.ExecMethod(&path, &method, Default::default(), None, &in_inst, None, None);
         }

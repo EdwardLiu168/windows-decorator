@@ -50,11 +50,87 @@ fn text_code(t: &str) -> i32 {
     else if t.contains("多云") { 2 } else if t.contains('晴') { 0 } else { 2 }
 }
 
+/// 全局 HTTP Agent：系统 SChannel TLS（native-tls 注入；不注入快捷调用永不选用，
+/// 曾导致所有 https 必失败）+ 系统代理（对齐 C# HttpClient 默认走系统代理；
+/// ureq 只读环境变量，故手动读 WinINET 注册表 ProxyEnable/ProxyServer）。
+pub fn agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
+        // native-tls 必须手动注入 Agent（ureq 快捷调用永不选用它，
+        // 旧版没注入导致所有 https 必失败：天气/歌词全取不到）
+        let mut b = ureq::AgentBuilder::new()
+            .timeout(std::time::Duration::from_secs(8))
+            .try_proxy_from_env(true);
+        if let Ok(connector) = native_tls::TlsConnector::new() {
+            b = b.tls_connector(std::sync::Arc::new(connector));
+        }
+        if let Some(proxy) = system_proxy() {
+            if let Ok(px) = ureq::Proxy::new(proxy) { b = b.proxy(px); }
+        }
+        b.build()
+    })
+}
+
+#[cfg(windows)]
+fn system_proxy() -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::*;
+    unsafe {
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let mut key = HKEY::default();
+        let path = wide(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
+        if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(path.as_ptr()), 0, KEY_READ, &mut key).is_err() {
+            return None;
+        }
+        let read = |name: &str| -> Option<Vec<u8>> {
+            let n = wide(name);
+            let mut len = 0u32;
+            if RegQueryValueExW(key, PCWSTR(n.as_ptr()), None, None, None, Some(&mut len)).is_err() {
+                return None;
+            }
+            let mut buf = vec![0u8; len as usize];
+            if RegQueryValueExW(key, PCWSTR(n.as_ptr()), None, None,
+                                Some(buf.as_mut_ptr()), Some(&mut len)).is_err() {
+                return None;
+            }
+            buf.truncate(len as usize);
+            Some(buf)
+        };
+        let enabled = read("ProxyEnable")
+            .map(|b| b.len() >= 4 && u32::from_le_bytes([b[0], b[1], b[2], b[3]]) != 0)
+            .unwrap_or(false);
+        let server = if enabled {
+            read("ProxyServer").map(|b| {
+                let u16s: Vec<u16> = b.chunks_exact(2)
+                    .map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+                String::from_utf16_lossy(&u16s).trim_end_matches('\0').to_string()
+            })
+        } else { None };
+        let _ = RegCloseKey(key);
+        // ProxyServer 可能是 "host:port" 或 "http=host:port;https=host:port"
+        let server = server?;
+        let pick = if server.contains('=') {
+            server.split(';').find_map(|kv| {
+                let (k, v) = kv.split_once('=')?;
+                if k.trim() == "https" || k.trim() == "http" { Some(v.trim().to_string()) } else { None }
+            })?
+        } else { server };
+        if pick.is_empty() { None }
+        else if pick.contains("://") { Some(pick) }
+        else { Some(format!("http://{pick}")) }
+    }
+}
+#[cfg(not(windows))]
+fn system_proxy() -> Option<String> { None }
+
 fn get_json(url: &str, token: Option<&str>) -> Option<Value> {
-    let mut req = ureq::get(url).timeout(std::time::Duration::from_secs(6))
+    let mut req = agent().get(url)
         .set("User-Agent", "Mozilla/5.0 WindowsDecorator");
     if let Some(t) = token { req = req.set("Authorization", &format!("Bearer {t}")); }
-    req.call().ok()?.into_json().ok()
+    match req.call() {
+        Ok(resp) => resp.into_json().ok(),
+        Err(e) => { eprintln!("[weather] GET {url} failed: {e}"); None }
+    }
 }
 
 fn f(v: &Value) -> f32 {

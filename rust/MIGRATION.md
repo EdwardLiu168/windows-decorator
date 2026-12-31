@@ -71,3 +71,11 @@ IP 自动定位+城市搜索结果+常用城市、Phosphor duotone 10 图标真�
 workflow 已含 Rust 步骤（Build Rust island + Upload Rust artifact，
 env 注入 QC_METEO_TOKEN secret，token 不进源码）。
 下载产物 `WindowsDecorator-rust-win-x64` 测试；`WindowsDecorator-win-x64` 为 C# 参照版。
+
+## 2027-01-01 反馈根治批
+封面 JPEG 解码（image 加 jpeg/bmp/webp，旧版只有 png 致灰块+专辑色失效）、
+天气/歌词 https（native-tls 注入 Agent + 系统代理注册表，旧版 ureq 快捷调用无 TLS 后端全失败）、
+歌词三态状态机+20s 重试+三源对齐 C#（第一歌手/歌名匹配/网易云逐首/LRCLIB 遍历）、
+亮度 CoSetProxyBlanket+Level 吸附+类型对齐、CPU 800ms 采样门控、
+歌名跑马灯相位锚定切歌/展开、歌手省略号不压按钮、电源通知展开/紧凑态浮层、
+小胶囊音乐符预留宽度、数字字体 Segoe UI Semibold Tabular 对齐 C#。
