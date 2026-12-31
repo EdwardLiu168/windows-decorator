@@ -10,17 +10,36 @@ pub struct MediaInfo {
     pub lyric: String, // 当前行
     pub has_session: bool,
     pub cover: Vec<u8>, // SMTC 专辑封面 PNG/JPEG 字节（切歌刷新，第 73 条）
+    pub album: String,
+    pub sessions: Vec<(String, bool)>, // (app_id, playing) 多音乐选择器（第 4 条）
+    pub lyric_start: f64,
+    pub lyric_next: f64,
 }
 
 #[cfg(windows)]
-pub fn poll() -> MediaInfo {
+pub fn poll_selected(selected: &str) -> MediaInfo {
     use windows::Media::Control::*;
     let mut info = MediaInfo::default();
     let Ok(manager) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .and_then(|op| op.get()) else { return info };
-    // 优先音乐 App 会话（C# MediaService.GetSessionAsync），避免被浏览器等抢走
-    let session = manager.GetSessions().ok()
-        .and_then(|ss| ss.into_iter().find(|x| is_music_app(&x.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default())))
+    // 优先音乐 App 会话（C# MediaService.GetSessionAsync），避免被浏览器等抢走；
+    // 手动锁定选择器时只认锁定目标（第 4/44 条）
+    let all: Vec<_> = manager.GetSessions().map(|ss| ss.into_iter().collect()).unwrap_or_default();
+    for x in &all {
+        let id = x.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default();
+        if is_music_app(&id) {
+            let playing = x.GetPlaybackInfo().and_then(|pb| pb.PlaybackStatus())
+                .map(|st| st == GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+                .unwrap_or(false);
+            info.sessions.push((id, playing));
+        }
+    }
+    let session = all.iter()
+        .find(|x| !selected.is_empty()
+            && x.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default() == selected)
+        .or_else(|| all.iter().find(|x| is_music_app(
+            &x.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default())))
+        .cloned()
         .or_else(|| manager.GetCurrentSession().ok());
     let Some(session) = session else { return info };
     info.has_session = true;
@@ -30,6 +49,7 @@ pub fn poll() -> MediaInfo {
     if let Ok(props) = session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
         info.title = props.Title().map(|s| s.to_string()).unwrap_or_default();
         info.artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
+        info.album = props.AlbumTitle().map(|s| s.to_string()).unwrap_or_default();
         if let Ok(thumb) = props.Thumbnail() {
             if let Ok(stream) = thumb.OpenReadAsync().and_then(|op| op.get()) {
                 use windows::Storage::Streams::{DataReader, InputStreamOptions};
@@ -59,7 +79,7 @@ pub fn poll() -> MediaInfo {
 }
 
 #[cfg(not(windows))]
-pub fn poll() -> MediaInfo { MediaInfo::default() }
+pub fn poll_selected(selected: &str) -> MediaInfo { MediaInfo::default() }
 
 pub fn is_music_app(app_id: &str) -> bool {
     let id = app_id.to_lowercase();
@@ -75,12 +95,17 @@ pub fn friendly_app(app_id: &str) -> &'static str {
 }
 
 #[cfg(windows)]
-pub fn control(action: &str) {
+pub fn control_selected(action: &str, selected: &str) {
     use windows::Media::Control::*;
     let Ok(manager) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .and_then(|op| op.get()) else { return };
-    let session = manager.GetSessions().ok()
-        .and_then(|ss| ss.into_iter().find(|x| is_music_app(&x.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default())))
+    let all: Vec<_> = manager.GetSessions().map(|ss| ss.into_iter().collect()).unwrap_or_default();
+    let session = all.iter()
+        .find(|x| !selected.is_empty()
+            && x.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default() == selected)
+        .or_else(|| all.iter().find(|x| is_music_app(
+            &x.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default())))
+        .cloned()
         .or_else(|| manager.GetCurrentSession().ok());
     let Some(session) = session else { return };
     let _ = match action {
@@ -93,7 +118,7 @@ pub fn control(action: &str) {
 }
 
 #[cfg(not(windows))]
-pub fn control(_action: &str) {}
+pub fn control_selected(_action: &str, _selected: &str) {}
 
 // ---------- 歌词 ----------
 pub struct LyricLine { pub t: f64, pub text: String }
@@ -123,9 +148,15 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
 }
 
 pub fn current_line(lines: &[LyricLine], pos: f64) -> String {
-    let mut cur = String::new();
-    for l in lines {
-        if l.t <= pos + 0.2 { cur = l.text.clone(); } else { break; }
+    current_line_timed(lines, pos).0
+}
+/// 当前行 + 起止时间（第 45 条滚动速度按本行时长适配）
+pub fn current_line_timed(lines: &[LyricLine], pos: f64) -> (String, f64, f64) {
+    let mut cur = (String::new(), 0.0, 0.0);
+    for (i, l) in lines.iter().enumerate() {
+        if l.t <= pos + 0.2 {
+            cur = (l.text.clone(), l.t, lines.get(i + 1).map(|n| n.t).unwrap_or(l.t + 5.0));
+        } else { break; }
     }
     cur
 }

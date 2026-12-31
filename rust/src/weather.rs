@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 #[derive(Clone, Default)]
-pub struct HourItem { pub time: String, pub temp: f32, pub code: i32, pub precip_prob: f32, pub wind: f32 }
+pub struct HourItem { pub time: String, pub temp: f32, pub code: i32, pub precip_prob: f32, pub wind: f32, pub hour: u32 }
 #[derive(Clone, Default)]
 pub struct DayItem { pub date: String, pub code: i32, pub lo: f32, pub hi: f32 }
 #[derive(Clone, Default)]
@@ -23,6 +23,11 @@ pub struct Weather {
     pub sunset: String,
     pub warning: Option<String>, // 官方预警（晴川 warnings）
     pub advice: String,          // 生活建议结论式（第 76 条）
+    pub visibility_km: Option<f32>,
+    pub precip_mm: Option<f32>,
+    pub cloud_pct: Option<f32>,
+    pub gust_kmh: Option<f32>,
+    pub pm25: Option<f32>,
     pub hourly: Vec<HourItem>,
     pub daily: Vec<DayItem>,
     pub source: String,
@@ -115,6 +120,8 @@ fn fetch_qingchuan(city: &str) -> Option<Weather> {
             code: text_code(&pick_s(h, &["text", "weather", "condition"])),
             precip_prob: pick_f(h, &["precip_prob", "pop", "precipitation_probability"]),
             wind: pick_f(h, &["wind_speed_kmh", "wind_speed"]),
+            hour: pick_s(h, &["time", "hour", "fx_time", "datetime"]).get(11..13)
+                .and_then(|x| x.parse().ok()).unwrap_or(12),
         }).collect();
     }
     if let Some(ds) = pick(data, &["daily", "days", "daily_forecast", "forecast"]).and_then(|x| x.as_array()) {
@@ -153,8 +160,8 @@ fn geocode(city: &str) -> Option<(f64, f64, String)> {
 fn fetch_open_meteo(lat: f64, lon: f64, city: &str) -> Option<Weather> {
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}\
-         &current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m\
-         &hourly=temperature_2m,weather_code,precipitation_probability,wind_speed_10m\
+         &current=temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover,precipitation\
+         &hourly=temperature_2m,weather_code,precipitation_probability,wind_speed_10m,visibility\
          &daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max\
          &timezone=Asia%2FShanghai&forecast_days=7"
     );
@@ -172,6 +179,9 @@ fn fetch_open_meteo(lat: f64, lon: f64, city: &str) -> Option<Weather> {
         wind_dir: ["北风","东北风","东风","东南风","南风","西南风","西风","西北风"]
             [(((f(&cur["wind_direction_10m"]) + 22.5) / 45.0) as usize) % 8].into(),
         wind_scale: format!("{}km/h", f(&cur["wind_speed_10m"]) as i32),
+        gust_kmh: cur["wind_gusts_10m"].as_f64().map(|x| x as f32),
+        cloud_pct: cur["cloud_cover"].as_f64().map(|x| x as f32),
+        precip_mm: cur["precipitation"].as_f64().map(|x| x as f32),
         source: "Open-Meteo".into(),
         ..Default::default()
     };
@@ -199,15 +209,21 @@ fn fetch_open_meteo(lat: f64, lon: f64, city: &str) -> Option<Weather> {
                 code: h["weather_code"][i].as_i64().unwrap_or(2) as i32,
                 precip_prob: f(&h["precipitation_probability"][i]),
                 wind: f(&h["wind_speed_10m"][i]),
+                hour: s(&times[i]).get(11..13).and_then(|x| x.parse().ok()).unwrap_or(12),
             });
         }
     }
+    if let Some(h) = v.get("hourly") {
+        let cur_h = s(&cur["time"]).get(11..13).and_then(|x| x.parse::<usize>().ok()).unwrap_or(0);
+        w.visibility_km = h["visibility"][cur_h].as_f64().map(|x| x as f32 / 1000.0);
+    }
     // AQI 补充（第 66 条：每次都拉，不许空卡）
     let aq_url = format!(
-        "https://air-quality-api.open-meteo.com/v1/air-quality?latitude={lat}&longitude={lon}&current=us_aqi&timezone=Asia%2FShanghai"
+        "https://air-quality-api.open-meteo.com/v1/air-quality?latitude={lat}&longitude={lon}&current=us_aqi,pm2_5&timezone=Asia%2FShanghai"
     );
     if let Some(aq) = get_json(&aq_url, None) {
         w.aqi = aq["current"]["us_aqi"].as_f64().map(|x| x as f32);
+        w.pm25 = aq["current"]["pm2_5"].as_f64().map(|x| x as f32);
     }
     if w.advice.is_empty() {
         let umbrella = if matches!(code, 51..=67 | 80..=82 | 95..=99) { "记得带伞" } else { "不用带伞" };
@@ -218,14 +234,49 @@ fn fetch_open_meteo(lat: f64, lon: f64, city: &str) -> Option<Weather> {
     Some(w)
 }
 
-/// manual_city 空 = 自动（骨架版默认武汉兜底，系统定位见 MIGRATION.md）；填了完全覆盖（第 44 条）
+/// 自动定位：IP 定位（ip-api，C# 版系统定位优先、IP 兜底；Rust 版先 IP，代理下可能偏，
+/// 手动城市完全覆盖 第 36/44 条）。失败才武汉兜底。
+fn ip_locate() -> Option<(f64, f64, String)> {
+    let v = get_json("http://ip-api.com/json/?lang=zh-CN&fields=status,city,lat,lon", None)?;
+    if v["status"].as_str() != Some("success") { return None; }
+    Some((v["lat"].as_f64()?, v["lon"].as_f64()?,
+          v["city"].as_str().unwrap_or("").to_string()))
+}
+
+/// 城市搜索结果列表（第 51 条）：Open-Meteo geocoding 8 条
+pub fn search_cities(q: &str) -> Vec<String> {
+    let url = format!(
+        "https://geocoding-api.open-meteo.com/v1/search?name={}&count=8&language=zh",
+        urlencode(q));
+    let Some(v) = get_json(&url, None) else { return Vec::new() };
+    v.get("results").and_then(|r| r.as_array()).map(|arr| {
+        arr.iter().filter_map(|r| {
+            let name = r["name"].as_str()?;
+            let admin = r["admin1"].as_str().unwrap_or("");
+            Some(if admin.is_empty() || admin == name { name.to_string() }
+                 else { format!("{name}（{admin}）") })
+        }).collect()
+    }).unwrap_or_default()
+}
+
 pub fn fetch(manual_city: &str) -> Option<Weather> {
-    let city = if manual_city.trim().is_empty() { "武汉" } else { manual_city.trim() };
-    let (lat, lon, name) = if city == "武汉" || city == "武汉市" {
-        (30.5928, 114.3055, "武汉市".to_string())
+    let manual = manual_city.trim();
+    // 搜索结果带（省份）后缀时取城市名本体
+    let manual_name = manual.split('（').next().unwrap_or(manual);
+    let (city_owned, lat, lon, name) = if !manual.is_empty() {
+        let (lat, lon, name) = if manual_name == "武汉" || manual_name == "武汉市" {
+            (30.5928, 114.3055, "武汉市".to_string())
+        } else {
+            geocode(manual_name).unwrap_or((30.5928, 114.3055, manual_name.to_string()))
+        };
+        (manual_name.to_string(), lat, lon, name)
+    } else if let Some((lat, lon, city)) = ip_locate() {
+        if city.is_empty() { ("武汉".into(), 30.5928, 114.3055, "武汉市".into()) }
+        else { (city.clone(), lat, lon, city) }
     } else {
-        geocode(city).unwrap_or((30.5928, 114.3055, "武汉市".into()))
+        ("武汉".into(), 30.5928, 114.3055, "武汉市".into())
     };
+    let city = city_owned.as_str();
     // 晴川与 Open-Meteo 补充并行拉（C# 版串行但有缓存；并行避免首屏等两轮）
     let (qc, sup) = std::thread::scope(|sc| {
         let a = sc.spawn(|| fetch_qingchuan(city));
@@ -235,6 +286,8 @@ pub fn fetch(manual_city: &str) -> Option<Weather> {
     if let Some(mut w) = qc {
         if let Some(sup) = sup {
             w.aqi = sup.aqi; w.uv = sup.uv;
+            w.visibility_km = sup.visibility_km; w.precip_mm = sup.precip_mm;
+            w.cloud_pct = sup.cloud_pct; w.gust_kmh = sup.gust_kmh; w.pm25 = sup.pm25;
             w.sunrise = sup.sunrise; w.sunset = sup.sunset;
             if w.wind_dir.is_empty() { w.wind_dir = sup.wind_dir; }
             if w.wind_scale.is_empty() { w.wind_scale = sup.wind_scale; }

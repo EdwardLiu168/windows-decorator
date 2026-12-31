@@ -5,6 +5,7 @@ mod assets;
 mod calendar;
 mod media;
 mod settings;
+mod system;
 mod weather;
 
 use eframe::egui;
@@ -55,6 +56,41 @@ struct App {
     cpu_pct: f32,
     mem_pct: f32,
     mem_text: String,
+    // 审计修复批新增状态
+    hidden: bool,
+    summon_since: Option<Instant>,
+    summoned: bool,
+    hotkey_rx: Receiver<()>,
+    hotkey_tid: Option<u32>,
+    hotkey_error: String,
+    recording_hotkey: bool,
+    #[cfg(windows)]
+    tray: Option<tray_icon::TrayIcon>,
+    tray_ids: (String, String, String),
+    proc_rows: Vec<system::ProcRow>,
+    proc_prev: std::collections::HashMap<String, (u64, Instant)>,
+    proc_at: Option<Instant>,
+    city_results: Vec<String>,
+    city_rx: Option<Receiver<Vec<String>>>,
+    city_searched: String,
+    album_raw: Option<(f32, f32, f32)>,
+    selected_music: std::sync::Arc<std::sync::Mutex<String>>,
+    vol_at: Option<Instant>,
+    bright_rx: Receiver<Option<f32>>,
+    bright_set_tx: std::sync::mpsc::Sender<f32>,
+    brightness_known: bool,
+    sort_anim_at: Option<Instant>,
+    sort_btn_rect: Option<Rect>,
+    drag_moved: f32,
+    prev_left: bool,
+    passthrough: bool,
+    hist_cpu: Vec<f32>,
+    hist_mem: Vec<f32>,
+    hist_at: Option<Instant>,
+    storage_pct: f32,
+    storage_text: String,
+    expand_started: Option<Instant>,
+    pending_album_recalc: bool,
 }
 
 fn hex_color(hex: &str) -> Color32 {
@@ -71,21 +107,44 @@ fn with_alpha(c: Color32, a: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a.clamp(0.0, 1.0) * 255.0) as u8)
 }
 
-/// 强调色保底对比度（第 57 条）：太淡就加深加饱和
-fn accent_color(s: &Settings) -> Color32 {
-    let base = if s.accent_follow { Color32::from_rgb(0x4A, 0xDE, 0x80) } else { hex_color(&s.manual_accent) };
-    let (r, g, b) = (base.r() as f32, base.g() as f32, base.b() as f32);
-    let max = r.max(g).max(b);
-    if max > 200.0 {
-        let k = 200.0 / max;
-        Color32::from_rgb((r * k) as u8, (g * k) as u8, (b * k) as u8)
-    } else { base }
+/// 强调色（第 41/54/57 条）：跟随开=专辑强调色，关=手动色；HSL 保底饱和>=0.55、亮度夹 0.38..0.58
+fn accent_color(s: &Settings) -> Color32 { accent_with(s, None) }
+fn accent_with(s: &Settings, album: Option<Color32>) -> Color32 {
+    let base = if s.accent_follow {
+        album.unwrap_or(Color32::from_rgb(0x4A, 0xDE, 0x80))
+    } else { hex_color(&s.manual_accent) };
+    hsl_clamp(base)
+}
+fn hsl_clamp(c: Color32) -> Color32 {
+    let (r, g, b) = (c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0);
+    let max = r.max(g).max(b); let min = r.min(g).min(b);
+    let l = (max + min) / 2.0;
+    let d = max - min;
+    if d < 0.01 { return Color32::from_rgb(0x4A, 0xDE, 0x80); }
+    let sat = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
+    let hue = if max == r { ((g - b) / d) % 6.0 } else if max == g { (b - r) / d + 2.0 }
+              else { (r - g) / d + 4.0 } * 60.0;
+    let hue = if hue < 0.0 { hue + 360.0 } else { hue };
+    let sat = sat.max(0.55);
+    let l = l.clamp(0.38, 0.58);
+    let ch = (1.0 - (2.0 * l - 1.0).abs()) * sat;
+    let x = ch * (1.0 - ((hue / 60.0) % 2.0 - 1.0).abs());
+    let m = l - ch / 2.0;
+    let (r, g, b) = match hue {
+        h if h < 60.0 => (ch, x, 0.0), h if h < 120.0 => (x, ch, 0.0),
+        h if h < 180.0 => (0.0, ch, x), h if h < 240.0 => (0.0, x, ch),
+        h if h < 300.0 => (x, 0.0, ch), _ => (ch, 0.0, x),
+    };
+    Color32::from_rgb(((r + m) * 255.0) as u8, ((g + m) * 255.0) as u8, ((b + m) * 255.0) as u8)
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         install_fonts(&cc.egui_ctx);
         let s = Settings::load();
+        let selected_music = std::sync::Arc::new(std::sync::Mutex::new(
+            if s.music_selector_lock { s.selected_music_app.clone() } else { String::new() }));
+        let selected_thread = selected_music.clone();
         // 媒体线程：SMTC 轮询 + 切歌取歌词（切歌瞬间清空，绝不串歌 第 75 条）
         let (tx, media_rx) = channel();
         std::thread::spawn(move || {
@@ -97,7 +156,7 @@ impl App {
             let mut clock_at = Instant::now();
             let mut last_reported = -1.0f64;
             loop {
-                let mut info = media::poll();
+                let mut info = media::poll_selected(&selected_thread.lock().unwrap().clone());
                 if !info.has_session || info.title.is_empty() {
                     // 会话消失/暂停抢占：保留上一首为暂停态，播放器不掉（C# 行为）
                     if let Some(prev) = &last_info {
@@ -105,7 +164,7 @@ impl App {
                         info.playing = false;
                     }
                 }
-                let key = format!("{}|{}", info.title, info.artist);
+                let key = format!("{}|{}|{}", info.title, info.artist, info.album);
                 if key != last_key {
                     last_key = key.clone();
                     clock_pos = info.position_secs;
@@ -133,21 +192,84 @@ impl App {
                     clock_at = Instant::now();
                 }
                 let cur_lines = lines.lock().unwrap();
-                info.lyric = if cur_lines.is_empty() {
-                    if info.has_session && !info.title.is_empty() { "纯音乐 / 暂无歌词".into() } else { String::new() }
+                if cur_lines.is_empty() {
+                    info.lyric = if info.has_session && !info.title.is_empty() {
+                        "纯音乐 / 暂无歌词".into()
+                    } else { String::new() };
                 } else {
-                    media::current_line(&cur_lines, info.position_secs)
-                };
+                    let (text, start, next) =
+                        media::current_line_timed(&cur_lines, info.position_secs);
+                    info.lyric = text;
+                    info.lyric_start = start;
+                    info.lyric_next = next;
+                }
                 drop(cur_lines);
                 if info.has_session && !info.title.is_empty() { last_info = Some(info.clone()); }
                 if tx.send(info).is_err() { break; }
                 std::thread::sleep(Duration::from_millis(400));
             }
         });
+        // 全局热键真注册（第 34/55 条），冲突明确报错不静默
+        let (hotkey_tx, hotkey_rx) = channel::<()>();
+        let (hotkey_tid, hotkey_error) =
+            match system::hotkey_start(s.hotkey_mods, s.hotkey_vk, hotkey_tx.clone()) {
+                Ok(tid) => (Some(tid), String::new()),
+                Err(e) => (None, format!("快捷键 {} 注册失败（可能冲突）：{e}", s.hotkey_text)),
+            };
+        // 亮度后台线程：WMI 读 1.5s 一次、写走通道（第 17/18 条，不阻塞 UI）
+        let (bright_tx, bright_rx) = channel::<Option<f32>>();
+        let (bright_set_tx, bright_set_rx) = channel::<f32>();
+        std::thread::spawn(move || {
+            let mut last_set: Option<f32> = None;
+            loop {
+                while let Ok(v) = bright_set_rx.try_recv() { last_set = Some(v); }
+                if let Some(v) = last_set.take() { system::brightness_set(v); }
+                let _ = bright_tx.send(system::brightness_get());
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+        });
+        // 托盘图标（第 33 条）：显示/隐藏、打开设置、退出，双击切换
+        #[cfg(windows)]
+        let (tray, tray_ids) = {
+            use tray_icon::menu::{Menu, MenuItem};
+            let menu = Menu::new();
+            let show_item = MenuItem::new("显示/隐藏灵动岛", true, None);
+            let settings_item = MenuItem::new("打开设置", true, None);
+            let quit_item = MenuItem::new("退出 Windows Decorator", true, None);
+            let ids = (show_item.id().0.clone(), settings_item.id().0.clone(),
+                       quit_item.id().0.clone());
+            let _ = menu.append(&show_item);
+            let _ = menu.append(&settings_item);
+            let _ = menu.append(&quit_item);
+            // 32x32 岛形图标：深色圆角胶囊 + 绿点
+            let mut rgba = vec![0u8; 32 * 32 * 4];
+            for y in 0..32 { for x in 0..32 {
+                let (dx, dy) = (x as f32 - 16.0, y as f32 - 16.0);
+                let inside = dx.abs() < 14.0 && dy.abs() < 7.0
+                    || (dx.abs() - 7.0).powi(2) + dy * dy < 49.0;
+                if inside {
+                    let i = (y * 32 + x) * 4;
+                    rgba[i..i + 4].copy_from_slice(&[0x1A, 0x1A, 0x20, 255]);
+                    if dx * dx + dy * dy < 9.0 {
+                        rgba[i..i + 4].copy_from_slice(&[0x4A, 0xDE, 0x80, 255]);
+                    }
+                }
+            } }
+            let tray = tray_icon::Icon::from_rgba(rgba, 32, 32).ok().and_then(|icon| {
+                tray_icon::TrayIconBuilder::new()
+                    .with_menu(Box::new(menu))
+                    .with_tooltip("Windows Decorator")
+                    .with_icon(icon)
+                    .build().ok()
+            });
+            (tray, ids)
+        };
+        #[cfg(not(windows))]
+        let tray_ids = (String::new(), String::new(), String::new());
         Self {
             hex_input: s.island_color.clone(),
+            expanded: !s.first_run_done, // 首次引导启动自动展开（第 37 条）
             s,
-            expanded: false,
             page: Page::Main,
             spring_p: 0.0,
             spring_v: 0.0,
@@ -176,11 +298,72 @@ impl App {
             cpu_pct: 0.0,
             mem_pct: 0.0,
             mem_text: String::new(),
+            hidden: false,
+            summon_since: None,
+            summoned: false,
+            hotkey_rx: hotkey_rx,
+            hotkey_tid,
+            hotkey_error,
+            recording_hotkey: false,
+            #[cfg(windows)]
+            tray,
+            tray_ids,
+            proc_rows: Vec::new(),
+            proc_prev: Default::default(),
+            proc_at: None,
+            city_results: Vec::new(),
+            city_rx: None,
+            city_searched: String::new(),
+            album_raw: None,
+            selected_music,
+            vol_at: None,
+            bright_rx,
+            bright_set_tx,
+            brightness_known: false,
+            sort_anim_at: None,
+            sort_btn_rect: None,
+            drag_moved: 0.0,
+            prev_left: false,
+            passthrough: false,
+            hist_cpu: Vec::new(),
+            hist_mem: Vec::new(),
+            hist_at: None,
+            storage_pct: 0.0,
+            storage_text: String::new(),
+            expand_started: None,
+            pending_album_recalc: false,
         }
     }
 
     fn island_bg(&self) -> Color32 {
         with_alpha(self.bg_current, self.s.island_opacity)
+    }
+    fn accent(&self) -> Color32 {
+        accent_with(&self.s, if self.s.album_color { self.album_accent } else { None })
+    }
+    /// 专辑色强度即时生效（第 38 条）：强度越大背景越暗（C# factor/intensity）
+    fn apply_album_raw(&mut self) {
+        if let Some((r, g, b)) = self.album_raw {
+            let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+            let base = if lum > 0.6 { 0.30 } else if lum > 0.4 { 0.38 } else { 0.45 };
+            let k = base / self.s.album_color_intensity.max(0.1);
+            self.album_bg = Some(Color32::from_rgb((r * k) as u8, (g * k) as u8, (b * k) as u8));
+            // 歌词色对比度迭代 >=4.5（第 10 条）
+            let mut f = 1.4f32;
+            loop {
+                let c = Color32::from_rgb(
+                    (r * f + 60.0).min(255.0) as u8,
+                    (g * f + 60.0).min(255.0) as u8,
+                    (b * f + 60.0).min(255.0) as u8);
+                self.album_accent = Some(c);
+                let bg = self.album_bg.unwrap();
+                let lum_c = (0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32) / 255.0;
+                let lum_b = (0.299 * bg.r() as f32 + 0.587 * bg.g() as f32 + 0.114 * bg.b() as f32) / 255.0;
+                let ratio = (lum_c + 0.05) / (lum_b + 0.05);
+                if ratio >= 3.2 || f > 3.0 { break; }
+                f += 0.3;
+            }
+        }
     }
     fn texture(&mut self, ctx: &egui::Context, key: &str, b64: &str) -> Option<egui::TextureId> {
         if let Some(t) = self.textures.get(key) { return Some(t.id()); }
@@ -215,7 +398,8 @@ impl App {
             let d = calendar::now_local();
             format!("{}-{}-{}", d.year, d.month, d.day)
         };
-        if self.s.dismissed_warning == w && self.s.dismissed_warning_date == today {
+        let norm = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).collect::<String>();
+        if norm(&self.s.dismissed_warning) == norm(&w) && self.s.dismissed_warning_date == today {
             return None;
         }
         Some(w)
@@ -227,7 +411,8 @@ impl App {
     }
 
     fn main_height(&self) -> f32 {
-        if self.media.has_session && !self.media.title.is_empty() { 360.0 } else { 286.0 }
+        let base = if self.media.has_session && !self.media.title.is_empty() { 360.0 } else { 286.0 };
+        if self.media.sessions.len() > 1 { base + 30.0 } else { base }
     }
 }
 
@@ -242,10 +427,15 @@ fn install_fonts(ctx: &egui::Context) {
                 fonts.font_data.insert(name.into(), egui::FontData::from_owned(bytes).into());
             }
         }
+        if let Ok(bytes) = std::fs::read(format!(r"{windir}\Fonts\consola.ttf")) {
+            fonts.font_data.insert("consolas".into(), egui::FontData::from_owned(bytes).into());
+        }
         if fonts.font_data.contains_key("yahei") {
-            for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                fonts.families.entry(fam).or_default().insert(0, "yahei".into());
-            }
+            fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "yahei".into());
+            // 等宽数字（第 12 条）：Monospace 优先 Consolas（tabular），中文回退雅黑
+            let mono = fonts.families.entry(egui::FontFamily::Monospace).or_default();
+            mono.insert(0, "yahei".into());
+            if fonts.font_data.contains_key("consolas") { mono.insert(0, "consolas".into()); }
         }
         // bold 家族必须永远存在，否则所有粗体字变问号
         let mut bold_fam: Vec<String> = Vec::new();
@@ -288,8 +478,8 @@ fn b64_decode(s: &str) -> Option<Vec<u8>> {
 }
 fn weather_kind(code: i32, night: bool) -> &'static str {
     match code {
-        0 | 1 => if night { "clear-night" } else { "sunny" },
-        2 => if night { "partly-night" } else { "partly" },
+        0 => if night { "clear-night" } else { "sunny" },
+        1 | 2 => if night { "partly-night" } else { "partly" },
         3 => "overcast",
         45 | 48 => "fog",
         51 | 53 | 55 => "drizzle",
@@ -504,10 +694,60 @@ impl eframe::App for App {
 
         if !self.centered {
             self.centered = true;
-            if let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) {
+            // 放到光标所在显示器顶部居中（第 32 条多屏）
+            let ppp = ctx.pixels_per_point();
+            if let Some((mx, my, mw, _)) = system::cursor_monitor() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
+                    pos2((mx + (mw - WIN_W * ppp) / 2.0) / ppp, my / ppp)));
+            } else if let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(
                     pos2((monitor.x - WIN_W) / 2.0, 0.0)));
             }
+            if let Some(v) = system::volume_get() { self.s.volume = v; }
+        }
+        // 托盘事件（第 33 条）
+        #[cfg(windows)]
+        {
+            while let Ok(ev) = tray_icon::menu::MenuEvent::receiver().try_recv() {
+                if ev.id.0 == self.tray_ids.0 {
+                    self.hidden = !self.hidden;
+                    if self.hidden { self.set_expanded(false); }
+                } else if ev.id.0 == self.tray_ids.1 {
+                    self.hidden = false; self.summoned = true;
+                    self.set_expanded(true); self.page = Page::Settings;
+                } else if ev.id.0 == self.tray_ids.2 {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+            while let Ok(ev) = tray_icon::TrayIconEvent::receiver().try_recv() {
+                if matches!(ev, tray_icon::TrayIconEvent::DoubleClick { .. }) {
+                    self.hidden = !self.hidden;
+                    if self.hidden { self.set_expanded(false); }
+                }
+            }
+        }
+        // 全局热键（第 34 条）：呼出/收起；全屏时按逻辑规则覆盖隐藏（第 44 条）
+        while self.hotkey_rx.try_recv().is_ok() {
+            if self.hidden {
+                self.hidden = false; self.summoned = true; self.set_expanded(true);
+            } else if self.expanded {
+                self.set_expanded(false); self.summoned = false;
+            } else {
+                self.summoned = true; self.set_expanded(true);
+            }
+        }
+        // 音量实时同步（第 18 条）：200ms 轮询系统值，键盘改动立刻跟随
+        if self.vol_at.map(|t| t.elapsed() > Duration::from_millis(200)).unwrap_or(true) {
+            self.vol_at = Some(now);
+            if let Some(v) = system::volume_get() {
+                if (v - self.s.volume).abs() > 0.005 { self.s.volume = v; }
+            }
+        }
+        while let Ok(b) = self.bright_rx.try_recv() {
+            if let Some(v) = b { self.s.brightness = v; self.brightness_known = true; }
+        }
+        while let Ok(res) = self.city_rx.as_ref().map(|rx| rx.try_recv()).unwrap_or(Err(std::sync::mpsc::TryRecvError::Empty)) {
+            self.city_results = res;
         }
 
         // 数据接收
@@ -563,13 +803,8 @@ impl eframe::App for App {
                         r += px.0[0] as u32; g += px.0[1] as u32; b += px.0[2] as u32; n += 1;
                     }
                     if n > 0 {
-                        let (r, g, b) = ((r / n) as f32, (g / n) as f32, (b / n) as f32);
-                        let k = 0.45 * self.s.album_color_intensity;
-                        self.album_bg = Some(Color32::from_rgb((r * k) as u8, (g * k) as u8, (b * k) as u8));
-                        self.album_accent = Some(Color32::from_rgb(
-                            (r * 1.4 + 60.0).min(255.0) as u8,
-                            (g * 1.4 + 60.0).min(255.0) as u8,
-                            (b * 1.4 + 60.0).min(255.0) as u8));
+                        self.album_raw = Some(((r / n) as f32, (g / n) as f32, (b / n) as f32));
+                        self.apply_album_raw();
                     }
                 }
             }
@@ -600,29 +835,92 @@ impl eframe::App for App {
             self.spring_p = target;
             self.spring_v = 0.0;
         }
+        // 1.4s 强制收尾（第 46/48 条）：弹簧永不卡末态
+        if animating_check(self.spring_p, target) {
+            let since = *self.expand_started.get_or_insert(now);
+            if now.duration_since(since) > Duration::from_millis(1400) {
+                self.spring_p = target; self.spring_v = 0.0;
+            }
+        } else { self.expand_started = None; }
         let animating = self.spring_p != target;
-        // 满帧动画；静止时按秒刷新时钟（待机低 CPU，第 8 条）
+        // 满帧动画；静止 50ms 刷新（胶囊图标动画/托盘/穿透判定，第 53 条）
         if animating || self.media.playing {
             ctx.request_repaint();
         } else {
-            ctx.request_repaint_after(Duration::from_millis(500));
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
 
+        // 整体等比缩放（第 31/44/49 条）：egui zoom 缩放全部内容含字体图标，
+        // 窗口逻辑尺寸反向调整保持物理尺寸不变
         let scale = self.s.island_scale.clamp(0.85, 1.12);
+        if (ctx.zoom_factor() - scale).abs() > 0.001 {
+            ctx.set_zoom_factor(scale);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(
+                vec2(WIN_W / scale, WIN_H / scale)));
+        }
+        let view_w = WIN_W / scale;
+        let view_h = WIN_H / scale;
         let p = self.spring_p.clamp(-0.06, 1.10); // 过冲夹紧（第 46 条）
-        let capsule_w = self.capsule_width(ctx);
+        // 显示模式（第 29 条）：真全屏隐藏（热键召唤可覆盖），最大化紧凑胶囊
+        let mode = system::display_mode();
+        let fullscreen_hidden = mode == system::DisplayMode::Fullscreen
+            && !(self.summoned && self.s.hotkey_overrides_fullscreen);
+        let compact = mode == system::DisplayMode::Maximized && !self.expanded && !self.summoned;
+        let capsule_w = if compact { 150.0 } else { self.capsule_width(ctx) };
         let exp_h = if self.page == Page::Main { self.main_height() } else { DETAIL_H };
-        let w = (capsule_w + (EXPANDED_W - capsule_w) * p) * scale;
-        let h = ((CAPSULE_H + (exp_h - CAPSULE_H) * p).max(CAPSULE_H * 0.9)) * scale;
-        let cx = WIN_W / 2.0 + self.s.island_offset_x.clamp(-300.0, 300.0);
+        let w = capsule_w + (EXPANDED_W - capsule_w) * p;
+        let h = (CAPSULE_H + (exp_h - CAPSULE_H) * p).max(CAPSULE_H * 0.9);
+        // 偏移夹紧不许出窗被裁（第 31/46 条）
+        let max_off = ((view_w - w) / 2.0 - 4.0).max(0.0);
+        let cx = view_w / 2.0 + self.s.island_offset_x.clamp(-max_off, max_off);
         let island = Rect::from_min_size(pos2(cx - w / 2.0, 12.0), vec2(w, h));
-        let radius = (24.0 + (36.0 - 24.0) * p) * scale;
+        let radius = 24.0 + (36.0 - 24.0) * p;
+        // 全局光标（物理像素→窗口逻辑坐标）：穿透/悬停召唤/点岛外都靠它
+        let ppp = ctx.pixels_per_point();
+        let outer = ctx.input(|i| i.viewport().outer_rect);
+        let global_pointer = match (system::cursor_pos(), outer) {
+            (Some((gx, gy)), Some(o)) => Some(pos2(gx / ppp - o.min.x, gy / ppp - o.min.y)),
+            _ => ctx.input(|i| i.pointer.hover_pos()),
+        };
+        let pointer_in_island = global_pointer.map(|pp| island.contains(pp)).unwrap_or(false);
+        // 隐藏态悬停召唤（第 33/44 条）：停岛位 2.5s 只呼胶囊不展开，离开缩回
+        if self.hidden {
+            let zone = Rect::from_min_size(
+                pos2(view_w / 2.0 + self.s.island_offset_x.clamp(-max_off, max_off) - 110.0, 0.0),
+                vec2(220.0, 60.0));
+            let in_zone = global_pointer.map(|pp| zone.contains(pp)).unwrap_or(false);
+            if in_zone {
+                let since = *self.summon_since.get_or_insert(now);
+                if now.duration_since(since) > Duration::from_millis(2500) {
+                    self.hidden = false; self.summoned = true;
+                    self.summon_since = None;
+                }
+            } else { self.summon_since = None; }
+        }
+        let island_visible = !self.hidden && !fullscreen_hidden;
+        // 透明区点击穿透：光标不在岛上时整窗穿透（不再挡桌面点击）
+        let want_passthrough = !island_visible || !pointer_in_island;
+        if want_passthrough != self.passthrough {
+            self.passthrough = want_passthrough;
+            ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(want_passthrough));
+        }
+        // 全局左键边沿：点岛外收起（穿透后 egui 收不到，靠全局判定）
+        let left = system::left_down();
+        let global_clicked = left && !self.prev_left;
+        self.prev_left = left;
+        if global_clicked && island_visible && !pointer_in_island && self.expanded {
+            self.set_expanded(false);
+            self.summoned = false;
+        }
+        if !island_visible {
+            return;
+        }
 
         // 全窗透明层
         egui::Area::new(egui::Id::new("island"))
             .fixed_pos(pos2(0.0, 0.0))
             .show(ctx, |ui| {
-                ui.set_min_size(vec2(WIN_W, WIN_H));
+                ui.set_min_size(vec2(view_w, view_h));
                 let painter = ui.painter().clone();
                 // 岛体：半透明底 + 简单 1px 边（第 16 条无色散）+ 顶部高光
                 painter.rect_filled(island, Rounding::same((radius) as u8), self.island_bg());
@@ -646,8 +944,8 @@ impl eframe::App for App {
 
                 let resp = ui.interact(island, egui::Id::new("island-body"),
                                        Sense::click_and_drag());
-                let pointer = ctx.input(|i| i.pointer.hover_pos());
-                let inside = pointer.map(|pp| island.contains(pp)).unwrap_or(false);
+                let pointer = global_pointer;
+                let inside = pointer_in_island;
 
                 // 悬停展开（第 30 条）：280ms 展开，移开 650ms 收起，设置页不误收
                 if self.s.expand_mode == "hover" {
@@ -670,9 +968,13 @@ impl eframe::App for App {
                 }
 
                 // 拖拽改横向位置（第 50/54/60 条）：收起态拖胶囊，只改偏移不重布局
+                if resp.drag_started() { self.drag_moved = 0.0; }
                 if !self.expanded && self.s.drag_position_enabled && resp.dragged() {
-                    self.s.island_offset_x =
-                        (self.s.island_offset_x + resp.drag_delta().x).clamp(-300.0, 300.0);
+                    self.drag_moved += resp.drag_delta().x.abs();
+                    if self.drag_moved > 6.0 {
+                        self.s.island_offset_x =
+                            (self.s.island_offset_x + resp.drag_delta().x).clamp(-300.0, 300.0);
+                    }
                 }
                 if resp.drag_stopped() { self.s.save(); }
 
@@ -682,7 +984,7 @@ impl eframe::App for App {
                 if clicked {
                     if let Some(pp) = pointer {
                         if island.contains(pp) {
-                            if !self.expanded && !resp.dragged() {
+                            if !self.expanded && self.drag_moved <= 6.0 {
                                 if self.warning_active().is_some() {
                                     let warn = self.warning_active().unwrap_or_default();
                                     let d = calendar::now_local();
@@ -696,8 +998,9 @@ impl eframe::App for App {
                                 } else if self.s.expand_mode == "click" {
                                     self.set_expanded(true);
                                 }
-                            } else if self.sort_open {
-                                self.sort_open = false; // 点岛内其他地方收回弹层（第 81 条）
+                            } else if self.sort_open
+                                && !self.sort_btn_rect.map(|r| r.contains(pp)).unwrap_or(false) {
+                                self.sort_open = false; // 点岛内其他地方收回（第 81 条，排序按钮除外）
                             }
                         } else if self.expanded {
                             self.set_expanded(false);
@@ -711,11 +1014,20 @@ impl eframe::App for App {
 
                 // 内容：展开程度决定画胶囊还是大岛（过渡中交叉淡入淡出）
                 let content = Rect::from_min_max(island.min + vec2(18.0, 11.0), island.max - vec2(18.0, 11.0));
-                if p < 0.55 {
-                    self.draw_capsule(ui, island, time);
-                }
-                if p > 0.45 {
-                    self.draw_expanded(ui, content, time);
+                if compact {
+                    self.draw_compact(ui, island);
+                } else {
+                    // 交叉淡入淡出（第 42 条）：胶囊 p 0.45..0.65 淡出，大岛 0.35..0.6 淡入
+                    if p < 0.65 {
+                        ui.painter().clone().set_opacity(((0.65 - p) / 0.2).clamp(0.0, 1.0));
+                        self.draw_capsule(ui, island, time);
+                        ui.painter().clone().set_opacity(1.0);
+                    }
+                    if p > 0.35 {
+                        ui.painter().clone().set_opacity(((p - 0.35) / 0.25).clamp(0.0, 1.0));
+                        self.draw_expanded(ui, content, time);
+                        ui.painter().clone().set_opacity(1.0);
+                    }
                 }
 
                 if !self.s.first_run_done && self.expanded {
@@ -725,7 +1037,25 @@ impl eframe::App for App {
     }
 }
 
+fn animating_check(p: f32, target: f32) -> bool { (p - target).abs() > 0.001 }
+
 impl App {
+    /// 最大化紧凑胶囊（第 29 条）：天气图标 + 时间
+    fn draw_compact(&mut self, ui: &mut egui::Ui, island: Rect) {
+        let p = ui.painter().clone();
+        let d = calendar::now_local();
+        let night = d.hour >= 19 || d.hour < 6;
+        if let Some(wx) = self.weather.clone() {
+            let kind = weather_kind(wx.code, night);
+            if let Some(b64) = assets::weather_icon(kind) {
+                self.draw_tex(ui, Rect::from_center_size(
+                    pos2(island.min.x + 30.0, island.center().y), vec2(24.0, 24.0)), kind, b64);
+            }
+        }
+        p.text(pos2(island.center().x + 16.0, island.center().y), Align2::CENTER_CENTER,
+               format!("{:02}:{:02}", d.hour, d.minute),
+               FontId::monospace(15.0), Color32::WHITE);
+    }
     /// 胶囊自适应宽度（第 7 条）：按内容实测，夹 210..520
     fn capsule_width(&self, ctx: &egui::Context) -> f32 {
         let p = ctx.layer_painter(egui::LayerId::background());
@@ -743,7 +1073,7 @@ impl App {
         if self.media.playing && self.s.lyric_on_island && !self.media.lyric.is_empty() {
             w += 34.0 + text_w(&p, &self.media.lyric, font(self.s.lyric_font_size)).min(300.0);
         } else if let Some(wx) = &self.weather {
-            w += 28.0 + text_w(&p, &format!("{}°C", wx.temp.round() as i32), bold(13.0));
+            w += 28.0 + text_w(&p, &format!("{}°C {}", wx.temp.round() as i32, wx.text), bold(13.0));
             if self.media.playing { w += 24.0; }
         }
         w.clamp(210.0, 520.0)
@@ -754,14 +1084,23 @@ impl App {
         let d = calendar::now_local();
         let night = d.hour >= 19 || d.hour < 6;
         let cy = island.center().y;
-        let accent = accent_color(&self.s);
+        let accent = self.accent();
 
         // 优先级：预警 > 电源通知 > 歌词 > 天气/时间（第 1/44/82 条）
         if let Some(warn) = self.warning_active() {
             if self.s.warning_top_priority || !self.media.playing {
                 draw_warning(&p, pos2(island.min.x + 30.0, cy), 20.0);
-                p.text(pos2(island.min.x + 46.0, cy), Align2::LEFT_CENTER, &warn,
-                       font(13.0), Color32::WHITE);
+                let clip = Rect::from_min_max(pos2(island.min.x + 46.0, island.min.y + 4.0),
+                                              pos2(island.max.x - 16.0, island.max.y - 4.0));
+                let pc = p.with_clip_rect(clip);
+                let tw = text_w(&pc, &warn, font(13.0));
+                let off = if tw > clip.width() {
+                    -((time * 40.0) % (tw + 32.0) as f64) as f32
+                } else { 0.0 };
+                for k in 0..2 {
+                    pc.text(pos2(clip.min.x + off + k as f32 * (tw + 32.0), cy),
+                            Align2::LEFT_CENTER, &warn, font(13.0), Color32::WHITE);
+                }
                 return;
             }
         }
@@ -789,7 +1128,7 @@ impl App {
             }
             x += 28.0;
             if !lyric_mode {
-                let t = format!("{}°C", wx.temp.round() as i32);
+                let t = format!("{}°C {}", wx.temp.round() as i32, wx.text);
                 p.text(pos2(x, cy), Align2::LEFT_CENTER, &t, bold(13.0), Color32::WHITE);
                 x += text_w(&p, &t, bold(13.0)) + 14.0;
             }
@@ -799,9 +1138,9 @@ impl App {
         }
         // 中：时间（等宽数字不抖，第 12 条）
         let clock = format!("{:02}:{:02}", d.hour, d.minute);
-        let clock_w = text_w(&p, &clock, bold(15.0));
+        let clock_w = text_w(&p, &clock, FontId::monospace(15.0));
         let clock_x = if lyric_mode { x + clock_w / 2.0 } else { island.center().x };
-        p.text(pos2(clock_x, cy), Align2::CENTER_CENTER, &clock, bold(15.0), Color32::WHITE);
+        p.text(pos2(clock_x, cy), Align2::CENTER_CENTER, &clock, FontId::monospace(15.0), Color32::WHITE);
 
         if lyric_mode {
             // 歌词基线与时间对齐（第 89 条）：同字号行高、左对齐滚动区
@@ -811,16 +1150,16 @@ impl App {
             let pc = p.with_clip_rect(clip);
             let lw = text_w(&pc, &self.media.lyric, font((self.s.lyric_font_size - 1.0).max(11.0)));
             let avail = clip.width();
+            // 歌词滚动按本行时长适配（第 45 条）：首停 0.8s，唱完前滚完，切句重置
             let off = if lw > avail {
-                // 尾接首无缝循环（第 56 条）：双份文本 + 间隔
-                let cycle = lw + 32.0;
-                -((time * 45.0) % cycle as f64) as f32
+                let span = (self.media.lyric_next - self.media.lyric_start).max(1.0);
+                let elapsed = (self.media.position_secs - self.media.lyric_start - 0.8).max(0.0);
+                let prog = (elapsed / (span - 0.8).max(0.5)).clamp(0.0, 1.0) as f32;
+                -(lw - avail) * prog
             } else { 0.0 };
-            for k in 0..2 {
-                pc.text(pos2(lx + off + k as f32 * (lw + 32.0), cy), Align2::LEFT_CENTER,
-                        &self.media.lyric, font((self.s.lyric_font_size - 1.0).max(11.0)),
-                        self.album_accent.unwrap_or(Color32::from_rgb(0x7D, 0xD3, 0xFC)));
-            }
+            pc.text(pos2(lx + off, cy), Align2::LEFT_CENTER,
+                    &self.media.lyric, font((self.s.lyric_font_size - 1.0).max(11.0)),
+                    self.album_accent.unwrap_or(Color32::from_rgb(0x7D, 0xD3, 0xFC)));
         }
         // 右：音乐符脉冲（播放时）
         if self.media.playing {
@@ -895,7 +1234,7 @@ impl App {
     fn page_main(&mut self, ui: &mut egui::Ui, content: Rect, time: f64) {
         self.top_bar(ui, content, time, false);
         let p = ui.painter().clone();
-        let accent = accent_color(&self.s);
+        let accent = self.accent();
         let mut y = content.min.y + 60.0;
 
         // 播放器一行（有音乐才显示，第 4 条）
@@ -939,7 +1278,8 @@ impl App {
             let pc = p.with_clip_rect(title_clip);
             let tw = text_w(&pc, &self.media.title, bold(17.0));
             let off = if tw > title_clip.width() {
-                -((time * 40.0) % (tw + 32.0) as f64) as f32
+                // 首停约 0.8s 再滚（第 45/56 条）
+                -(((time * 40.0) % (tw + 64.0) as f64) as f32 - 32.0).max(0.0)
             } else { 0.0 };
             for k in 0..2 {
                 pc.text(pos2(tx + off + k as f32 * (tw + 32.0), row.min.y + 12.0),
@@ -948,7 +1288,17 @@ impl App {
             p.text(pos2(tx, row.min.y + 33.0), Align2::LEFT_CENTER, &self.media.artist,
                    font(12.0), Color32::from_rgba_unmultiplied(255, 255, 255, 153));
             let lyric = if self.media.lyric.is_empty() { "—".to_string() } else { self.media.lyric.clone() };
-            p.text(pos2(tx, row.min.y + 53.0), Align2::LEFT_CENTER, lyric,
+            let lclip = Rect::from_min_max(pos2(tx, row.min.y + 42.0),
+                                           pos2(row.max.x - 220.0, row.min.y + 64.0));
+            let lpc = p.with_clip_rect(lclip);
+            let lw2 = text_w(&lpc, &lyric, font(self.s.lyric_font_size));
+            let loff = if lw2 > lclip.width() {
+                let span = (self.media.lyric_next - self.media.lyric_start).max(1.0);
+                let elapsed = (self.media.position_secs - self.media.lyric_start - 0.8).max(0.0);
+                let prog = (elapsed / (span - 0.8).max(0.5)).clamp(0.0, 1.0) as f32;
+                -(lw2 - lclip.width()) * prog
+            } else { 0.0 };
+            lpc.text(pos2(tx + loff, row.min.y + 53.0), Align2::LEFT_CENTER, lyric,
                    font(self.s.lyric_font_size),
                    self.album_accent.unwrap_or(Color32::from_rgb(0x7D, 0xD3, 0xFC)));
             // 控制键：上一首/播放暂停/下一首/词（52 列宽，第 2/3/28 条对齐）
@@ -959,7 +1309,7 @@ impl App {
                 let resp = ui.interact(r, egui::Id::new(("ctl", i)), Sense::click());
                 let scale = if resp.is_pointer_button_down_on() { 0.88 } else { 1.0 };
                 draw_control(&p, c, kinds[i], scale);
-                if resp.clicked() { media::control(kinds[i]); }
+                if resp.clicked() { media::control_selected(kinds[i], &self.s.selected_music_app); }
             }
             // 词按钮：开=实心药丸+圆点，关=描边幽灵（第 62/67 条）
             let pill = Rect::from_center_size(pos2(row.max.x - 35.0, row.center().y), vec2(56.0, 34.0));
@@ -980,11 +1330,31 @@ impl App {
                 self.s.save();
             }
             y += 64.0;
-            let app_name = media::friendly_app(&self.media.app);
-            if !app_name.is_empty() {
-                p.text(pos2(content.center().x, y + 14.0), Align2::CENTER_CENTER, app_name,
-                       font(11.0), Color32::from_rgba_unmultiplied(255, 255, 255, 102));
-                y += 26.0;
+            // 多音乐选择器（第 4 条）：多个音乐 App 时出 chips，点选锁定
+            if self.media.sessions.len() > 1 {
+                let mut cx = content.min.x + 4.0;
+                for (app_id, playing) in self.media.sessions.clone() {
+                    let label = format!("{}{}", media::friendly_app(&app_id),
+                                        if playing { " ♪" } else { "" });
+                    let label = label.replace('♪', "·播放中");
+                    let wchip = text_w(&p, &label, font(11.0)) + 24.0;
+                    let r = Rect::from_min_size(pos2(cx, y + 4.0), vec2(wchip, 24.0));
+                    let resp = ui.interact(r, egui::Id::new(("music-sel", &app_id)), Sense::click());
+                    let selected = self.s.selected_music_app == app_id
+                        || (self.s.selected_music_app.is_empty() && app_id == self.media.app);
+                    p.rect_filled(r, Rounding::same(12),
+                        if selected { with_alpha(accent, 0.4) }
+                        else { Color32::from_rgba_unmultiplied(255, 255, 255, 26) });
+                    p.text(r.center(), Align2::CENTER_CENTER, label, font(11.0), Color32::WHITE);
+                    if resp.clicked() {
+                        self.s.selected_music_app = app_id.clone();
+                        *self.selected_music.lock().unwrap() =
+                            if self.s.music_selector_lock { app_id } else { String::new() };
+                        self.s.save();
+                    }
+                    cx += wchip + 8.0;
+                }
+                y += 30.0;
             }
         }
 
@@ -1028,10 +1398,18 @@ impl App {
             let muted = Color32::from_rgba_unmultiplied(255, 255, 255, 153);
             p.text(pos2(x, y + 6.0), Align2::LEFT_CENTER, labels[i], font(11.0), muted);
             let val = if i == 0 { &mut self.s.volume } else { &mut self.s.brightness };
+            let label_pct = if i == 1 && !self.brightness_known {
+                "--%".to_string()
+            } else { format!("{}%", (*val * 100.0) as i32) };
             p.text(pos2(x + card_w - 4.0, y + 6.0), Align2::RIGHT_CENTER,
-                   format!("{}%", (*val * 100.0) as i32), font(11.0), muted);
+                   label_pct, FontId::monospace(11.0), muted);
             let rect = Rect::from_min_size(pos2(x, y + 14.0), vec2(card_w - 4.0, 22.0));
-            if draw_slider(ui, rect, val, 0.0..=1.0, accent) { self.s.save(); }
+            if draw_slider(ui, rect, val, 0.0..=1.0, accent) {
+                // 真实系统控制（第 5/17 条）
+                if i == 0 { system::volume_set(*val); }
+                else { let _ = self.bright_set_tx.send(*val); }
+                self.s.save();
+            }
         }
         y += 38.0;
 
@@ -1042,7 +1420,7 @@ impl App {
             auto_greeting(&calendar::now_local(), self.weather.as_ref())
         };
         p.text(pos2(content.min.x + 6.0, y + 14.0), Align2::LEFT_CENTER, greeting,
-               font(12.0), Color32::from_rgb(0xBF, 0xE3, 0xFF));
+               font(12.0), accent);
 
         // 设置齿轮只在大岛主页右下（第 24 条过渡不与音符重叠：展开态才画）
         let gear_c = pos2(content.max.x - 11.0, content.max.y - 6.0);
@@ -1058,6 +1436,29 @@ impl App {
         if let Some((pct, text)) = mem_status() {
             self.mem_pct = pct;
             self.mem_text = text;
+        }
+        if self.hist_at.map(|t| t.elapsed() > Duration::from_secs(1)).unwrap_or(true) {
+            self.hist_at = Some(Instant::now());
+            self.hist_cpu.push(self.cpu_pct);
+            self.hist_mem.push(self.mem_pct);
+            if self.hist_cpu.len() > 40 { self.hist_cpu.remove(0); }
+            if self.hist_mem.len() > 40 { self.hist_mem.remove(0); }
+            if let Some((pct, text)) = system::storage() {
+                self.storage_pct = pct; self.storage_text = text;
+            }
+        }
+        // 进程排行 1s 刷新（第 35/63 条：页面先开，数据后填）
+        if self.page == Page::Resource
+            && self.proc_at.map(|t| t.elapsed() > Duration::from_secs(1)).unwrap_or(true) {
+            self.proc_at = Some(Instant::now());
+            let mut rows = system::processes(&mut self.proc_prev);
+            if self.sort_by_cpu {
+                rows.sort_by(|a, b| b.cpu.partial_cmp(&a.cpu).unwrap_or(std::cmp::Ordering::Equal));
+            } else {
+                rows.sort_by(|a, b| b.mem_mb.partial_cmp(&a.mem_mb).unwrap_or(std::cmp::Ordering::Equal));
+            }
+            rows.truncate(12);
+            self.proc_rows = rows;
         }
         if let Some((idle, total)) = cpu_times() {
             if let Some((pi, pt)) = self.cpu_prev {
@@ -1084,9 +1485,18 @@ fn weekday_label(date: &str) -> String {
 }
 fn auto_greeting(d: &calendar::DateTime, w: Option<&weather::Weather>) -> String {
     if let Some(w) = w {
-        if w.text.contains('雨') { return "下雨了，记得带伞".into(); }
-        if w.aqi.map(|a| a >= 151.0).unwrap_or(false) { return "空气不太好，出门戴口罩".into(); }
-        if w.temp < 3.0 { return "天冷，注意保暖".into(); }
+        let mut tips: Vec<String> = Vec::new();
+        if w.text.contains('雨') || w.hourly.iter().take(6).any(|h| h.precip_prob >= 70.0) {
+            tips.push("记得带伞".into());
+        }
+        if w.aqi.map(|a| a >= 151.0).unwrap_or(false) { tips.push("空气不太好，出门戴口罩".into()); }
+        if w.temp < 3.0 { tips.push("天冷，注意保暖".into()); }
+        if w.uv.map(|u| u >= 6.0).unwrap_or(false) { tips.push("紫外线强，注意防晒".into()); }
+        let hm = format!("{:02}:{:02}", d.hour, d.minute);
+        if !w.sunset.is_empty() && hm < w.sunset && w.sunset.as_str() < "19:30" && d.hour >= 16 {
+            tips.push(format!("日落 {}", w.sunset));
+        }
+        if !tips.is_empty() { return tips.join(" · "); }
     }
     match d.hour {
         5..=8 => "早上好".into(),
@@ -1142,7 +1552,7 @@ fn draw_gear(p: &egui::Painter, center: Pos2, r: f32, col: Color32) {
 impl App {
     fn page_weather(&mut self, ui: &mut egui::Ui, content: Rect, time: f64) {
         self.top_bar(ui, content, time, true);
-        let accent = accent_color(&self.s);
+        let accent = self.accent();
         let area = Rect::from_min_max(pos2(content.min.x + 4.0, content.min.y + 60.0), content.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
         style_child(&mut child, accent);
@@ -1156,6 +1566,14 @@ impl App {
             for k in kinds {
                 if let Some(b64) = assets::weather_icon(k) {
                     if let Some(id) = self.texture(&ui.ctx().clone(), k, b64) { icon_ids.insert(k.into(), id); }
+                }
+            }
+        }
+        let mut phosphor_ids: std::collections::HashMap<String, egui::TextureId> = Default::default();
+        for name in ["sun","drop","thermometer","wind","sun-horizon","gauge","eye","cloud-rain","leaf","cloud"] {
+            if let Some(b64) = assets::phosphor_icon(name) {
+                if let Some(id) = self.texture(&ui.ctx().clone(), &format!("phosphor-{name}"), b64) {
+                    phosphor_ids.insert(name.into(), id);
                 }
             }
         }
@@ -1202,7 +1620,7 @@ impl App {
                             ui.label(egui::RichText::new(&h.time).size(11.0)
                                 .color(Color32::from_rgb(0xAA, 0xB4, 0xC4)));
                             let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                            if let Some(id) = icon_ids.get(weather_kind(h.code, night)) {
+                            if let Some(id) = icon_ids.get(weather_kind(h.code, h.hour >= 19 || h.hour < 6)) {
                                 ui.painter().image(*id, Rect::from_center_size(r.center(), vec2(26.0, 26.0)),
                                     Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                             }
@@ -1210,10 +1628,29 @@ impl App {
                                 .color(Color32::WHITE));
                             ui.label(egui::RichText::new(format!("{}%", h.precip_prob as i32))
                                 .size(11.0).color(Color32::from_rgb(0x4D, 0xB8, 0xFF)));
+                            ui.label(egui::RichText::new(format!("风{}级",
+                                ((h.wind / 6.0).round() as i32).clamp(0, 12)))
+                                .size(10.0).color(Color32::from_rgb(0xAA, 0xB4, 0xC4)));
                         });
                     }
                 });
             });
+            // 逐小时温度曲线（第 20 条）
+            if w.hourly.len() > 1 {
+                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+                let lo = w.hourly.iter().map(|h| h.temp).fold(f32::MAX, f32::min);
+                let hi = w.hourly.iter().map(|h| h.temp).fold(f32::MIN, f32::max);
+                let span = (hi - lo).max(1.0);
+                let pts: Vec<Pos2> = w.hourly.iter().enumerate().map(|(i, h)| {
+                    pos2(r.min.x + r.width() * i as f32 / (w.hourly.len() - 1) as f32,
+                         r.max.y - 4.0 - (r.height() - 8.0) * (h.temp - lo) / span)
+                }).collect();
+                ui.painter().add(egui::Shape::line(pts.clone(),
+                    Stroke::new(2.0, Color32::from_rgb(0xFF, 0xC5, 0x3D))));
+                for pt in pts.iter().step_by(3) {
+                    ui.painter().circle_filled(*pt, 2.5, Color32::WHITE);
+                }
+            }
             ui.add_space(16.0);
             ui.label(egui::RichText::new("未来七天").size(11.0)
                 .color(Color32::from_rgba_unmultiplied(255, 255, 255, 153)));
@@ -1248,29 +1685,49 @@ impl App {
             ui.label(egui::RichText::new("详情").size(11.0)
                 .color(Color32::from_rgba_unmultiplied(255, 255, 255, 153)));
             ui.add_space(8.0);
-            let metrics = [
-                ("空气质量", w.aqi.map(|a| format!("{}", a as i32)).unwrap_or_else(|| "—".into())),
-                ("紫外线", w.uv.map(|a| format!("{a:.0}")).unwrap_or_else(|| "—".into())),
-                ("湿度", format!("{}%", w.humidity as i32)),
-                ("体感", format!("{}°", w.feels.round() as i32)),
-                ("风", format!("{} {}", w.wind_dir, w.wind_scale)),
-                ("日出日落", format!("{} / {}", w.sunrise, w.sunset)),
-                ("气压", format!("{} hPa", w.pressure as i32)),
-                ("数据来源", w.source.clone()),
+            let metrics: [(&str, &str, Color32, String); 10] = [
+                ("leaf", "空气质量", Color32::from_rgb(0x4A, 0xDE, 0x80),
+                 w.aqi.map(|a| format!("AQI {}", a as i32)).unwrap_or_else(|| "—".into())),
+                ("sun", "紫外线", Color32::from_rgb(0xFF, 0xC5, 0x3D),
+                 w.uv.map(|a| format!("{a:.0}")).unwrap_or_else(|| "—".into())),
+                ("drop", "湿度", Color32::from_rgb(0x4D, 0xB8, 0xFF), format!("{}%", w.humidity as i32)),
+                ("thermometer", "体感", Color32::from_rgb(0xFB, 0x92, 0x3C),
+                 format!("{}°", w.feels.round() as i32)),
+                ("wind", "风", Color32::from_rgb(0x7D, 0xD3, 0xFC),
+                 format!("{} {}", w.wind_dir, w.wind_scale)),
+                ("sun-horizon", "日出日落", Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                 format!("{} / {}", w.sunrise, w.sunset)),
+                ("gauge", "气压", Color32::from_rgb(0xA7, 0x8B, 0xFA),
+                 format!("{} hPa", w.pressure as i32)),
+                ("eye", "能见度", Color32::from_rgb(0x94, 0xA3, 0xB8),
+                 w.visibility_km.map(|v| format!("{v:.0} km")).unwrap_or_else(|| "—".into())),
+                ("cloud-rain", "降水", Color32::from_rgb(0x38, 0xBD, 0xF8),
+                 w.precip_mm.map(|v| format!("{v:.1} mm")).unwrap_or_else(|| "—".into())),
+                ("cloud", "云量", Color32::from_rgb(0xC7, 0xD2, 0xE0),
+                 w.cloud_pct.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "—".into())),
             ];
             egui::Grid::new("metrics").num_columns(2).spacing(vec2(10.0, 8.0)).show(ui, |ui| {
-                for (i, (k, v)) in metrics.iter().enumerate() {
+                for (i, (icon, k, col, v)) in metrics.iter().enumerate() {
                     egui::Frame::new().fill(Color32::from_rgba_unmultiplied(255, 255, 255, 26))
                         .corner_radius(14).inner_margin(egui::Margin::symmetric(12, 9))
                         .show(ui, |ui| {
                             ui.set_width(176.0);
-                            ui.label(egui::RichText::new(*k).size(11.0)
-                                .color(Color32::from_rgba_unmultiplied(255, 255, 255, 153)));
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                                if let Some(id) = phosphor_ids.get(*icon) {
+                                    ui.painter().image(*id, r,
+                                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), *col);
+                                }
+                                ui.label(egui::RichText::new(*k).size(11.0)
+                                    .color(Color32::from_rgba_unmultiplied(255, 255, 255, 153)));
+                            });
                             ui.label(egui::RichText::new(v).font(bold(15.0)).color(Color32::WHITE));
                         });
                     if i % 2 == 1 { ui.end_row(); }
                 }
             });
+            ui.label(egui::RichText::new(format!("数据来源：{}", w.source)).size(10.0)
+                .color(Color32::from_rgba_unmultiplied(255, 255, 255, 102)));
             if !w.advice.is_empty() {
                 ui.add_space(8.0);
                 egui::Frame::new().fill(Color32::from_rgba_unmultiplied(255, 255, 255, 26))
@@ -1286,6 +1743,14 @@ impl App {
             ui.label(egui::RichText::new(format!("当前城市：{}{}", w.city,
                 if self.s.manual_city.is_empty() { "（自动）" } else { "（手动）" }))
                 .color(Color32::WHITE).size(13.0));
+            // 搜索防抖出结果列表（第 51 条）
+            if self.city_input.trim().len() >= 2 && self.city_input != self.city_searched {
+                self.city_searched = self.city_input.clone();
+                let (tx, rx) = channel();
+                let q = self.city_input.trim().to_string();
+                std::thread::spawn(move || { let _ = tx.send(weather::search_cities(&q)); });
+                self.city_rx = Some(rx);
+            }
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut self.city_input)
                     .hint_text("搜索城市").desired_width(180.0));
@@ -1304,6 +1769,29 @@ impl App {
                     self.weather_fetched = None;
                 }
             });
+            for c in self.city_results.clone() {
+                if ui.button(&c).clicked() {
+                    self.s.manual_city = c.clone();
+                    if !self.s.recent_cities.contains(&c) {
+                        self.s.recent_cities.insert(0, c);
+                        self.s.recent_cities.truncate(6);
+                    }
+                    self.s.save();
+                    self.weather_fetched = None;
+                    self.city_results.clear();
+                }
+            }
+            ui.label(egui::RichText::new("常用城市").size(11.0)
+                .color(Color32::from_rgba_unmultiplied(255, 255, 255, 153)));
+            ui.horizontal_wrapped(|ui| {
+                for c in ["北京", "上海", "广州", "深圳", "武汉", "成都", "杭州", "西安"] {
+                    if ui.button(c).clicked() {
+                        self.s.manual_city = c.to_string();
+                        self.s.save();
+                        self.weather_fetched = None;
+                    }
+                }
+            });
             ui.horizontal_wrapped(|ui| {
                 for c in self.s.recent_cities.clone() {
                     if ui.button(&c).clicked() {
@@ -1320,14 +1808,15 @@ impl App {
         self.top_bar(ui, content, 0.0, true);
         self.update_resources();
         let p = ui.painter().clone();
-        let accent = accent_color(&self.s);
+        let accent = self.accent();
         p.text(pos2(content.min.x + 4.0, content.min.y + 68.0), Align2::LEFT_CENTER,
                "资源占用", bold(17.0), Color32::WHITE);
         let cards = [
             ("CPU", self.cpu_pct, format!("{:.0}%", self.cpu_pct), Color32::from_rgb(0x38, 0xBD, 0xF8)),
             ("内存", self.mem_pct, self.mem_text.clone(), Color32::from_rgb(0x4A, 0xDE, 0x80)),
+            ("存储", self.storage_pct, self.storage_text.clone(), Color32::from_rgb(0xFF, 0xC5, 0x3D)),
         ];
-        let card_w = (content.width() - 10.0) / 2.0;
+        let card_w = (content.width() - 8.0 - 20.0) / 3.0;
         for (i, (name, pct, val, col)) in cards.iter().enumerate() {
             let r = Rect::from_min_size(
                 pos2(content.min.x + 4.0 + i as f32 * (card_w + 10.0), content.min.y + 92.0),
@@ -1338,11 +1827,22 @@ impl App {
                    font(12.0), Color32::from_rgb(0xAA, 0xB4, 0xC4));
             p.text(r.min + vec2(14.0, 46.0), Align2::LEFT_CENTER, val,
                    bold(18.0), Color32::WHITE);
-            let bar = Rect::from_min_size(r.min + vec2(14.0, 66.0), vec2(card_w - 28.0, 6.0));
-            p.rect_filled(bar, Rounding::same((3.0) as u8),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 36));
-            p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * pct / 100.0, 6.0)),
-                Rounding::same((3.0) as u8), *col);
+            // sparkline 历史曲线（C# 资源卡）
+            let hist = if i == 0 { &self.hist_cpu } else if i == 1 { &self.hist_mem } else { &self.hist_cpu };
+            if hist.len() > 1 && i < 2 {
+                let area = Rect::from_min_size(r.min + vec2(10.0, 56.0), vec2(card_w - 20.0, 22.0));
+                let pts: Vec<Pos2> = hist.iter().enumerate().map(|(k, v)| {
+                    pos2(area.min.x + area.width() * k as f32 / 39.0,
+                         area.max.y - area.height() * (v / 100.0).clamp(0.0, 1.0))
+                }).collect();
+                p.add(egui::Shape::line(pts, Stroke::new(1.8, *col)));
+            } else {
+                let bar = Rect::from_min_size(r.min + vec2(14.0, 66.0), vec2(card_w - 28.0, 6.0));
+                p.rect_filled(bar, Rounding::same((3.0) as u8),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 36));
+                p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * pct / 100.0, 6.0)),
+                    Rounding::same((3.0) as u8), *col);
+            }
         }
         // 排序按钮 + 岛内弹层（第 47/59/68/81 条骨架；进程列表移植见 MIGRATION）
         p.text(pos2(content.min.x + 4.0, content.min.y + 208.0), Align2::LEFT_CENTER, "应用占用（CPU / 内存）", font(11.0), Color32::from_rgba_unmultiplied(255,255,255,153));
@@ -1353,9 +1853,17 @@ impl App {
         p.text(btn.center() - vec2(8.0, 0.0), Align2::CENTER_CENTER, "排序",
                font(13.0), Color32::WHITE);
         draw_chevron(&p, btn.center() + vec2(24.0, 0.0), 10.0, Color32::WHITE, true);
-        if resp.clicked() { self.sort_open = !self.sort_open; }
+        self.sort_btn_rect = Some(btn);
+        if resp.clicked() {
+            self.sort_open = !self.sort_open;
+            if self.sort_open { self.sort_anim_at = Some(Instant::now()); }
+        }
         if self.sort_open {
-            let pop = Rect::from_min_size(pos2(content.max.x - 152.0, content.min.y + 232.0), vec2(152.0, 84.0));
+            // 弹簧弹出（第 47 条）：BackEase 过冲缩放
+            let t = self.sort_anim_at.map(|a| a.elapsed().as_secs_f32() / 0.28).unwrap_or(1.0).min(1.0);
+            let back = 1.0 + 2.7 * (t - 1.0).powi(3) + 1.7 * (t - 1.0).powi(2);
+            let pop_full = Rect::from_min_size(pos2(content.max.x - 152.0, content.min.y + 232.0), vec2(152.0, 84.0));
+            let pop = Rect::from_center_size(pop_full.center(), pop_full.size() * back.clamp(0.6, 1.08));
             p.rect_filled(pop, Rounding::same((14.0) as u8), self.island_bg());
             p.rect_stroke(pop, Rounding::same((14.0) as u8),
                 Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 70)), egui::StrokeKind::Inside);
@@ -1374,13 +1882,43 @@ impl App {
                 }
             }
         }
-        p.text(pos2(content.min.x, content.min.y + 300.0), Align2::LEFT_CENTER,
-               "进程排行（骨架版移植中）", font(12.0), Color32::from_rgb(0x8A, 0x94, 0xA6));
+        // 进程排行列表（第 35/47/74 条）：可滚、分隔、等宽数字、本进程高亮
+        let list_area = Rect::from_min_max(
+            pos2(content.min.x, content.min.y + 236.0), content.max);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list_area));
+        style_child(&mut child, accent);
+        let rows = self.proc_rows.clone();
+        egui::ScrollArea::vertical().id_salt("proc-list").show(&mut child, |ui| {
+            if rows.is_empty() {
+                ui.label(egui::RichText::new("正在统计进程占用…")
+                    .color(Color32::from_rgb(0x8A, 0x94, 0xA6)).size(12.0));
+            }
+            for row in &rows {
+                egui::Frame::new()
+                    .fill(if row.own { with_alpha(accent, 0.18) }
+                          else { Color32::from_rgba_unmultiplied(255, 255, 255, 14) })
+                    .corner_radius(10)
+                    .inner_margin(egui::Margin::symmetric(12, 6))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(egui::RichText::new(&row.name).size(12.0).color(Color32::WHITE));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.label(egui::RichText::new(format!("{:.0} MB", row.mem_mb))
+                                    .font(FontId::monospace(12.0)).color(Color32::WHITE));
+                                ui.label(egui::RichText::new(format!("{:.1}%", row.cpu))
+                                    .font(FontId::monospace(12.0))
+                                    .color(Color32::from_rgb(0xAA, 0xB4, 0xC4)));
+                            });
+                        });
+                    });
+                ui.add_space(4.0);
+            }
+        });
     }
 
     fn page_settings(&mut self, ui: &mut egui::Ui, content: Rect) {
         self.top_bar(ui, content, 0.0, true);
-        let accent = accent_color(&self.s);
+        let accent = self.accent();
         let area = Rect::from_min_max(pos2(content.min.x + 4.0, content.min.y + 60.0), content.max);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
         style_child(&mut child, accent);
@@ -1391,13 +1929,13 @@ impl App {
             section(ui, "外观");
             ui.label(egui::RichText::new("岛的颜色").color(Color32::WHITE).size(13.0));
             ui.add_space(8.0);
-            let palette_locked = s.album_color && self.media.playing;
+            let palette_locked = s.album_color && self.media.has_session && !self.media.cover.is_empty();
             ui.add_enabled_ui(!palette_locked, |ui| {
                 ui.horizontal(|ui| {
                     for preset in ["#1A1A20", "#0F172A", "#1E3A5F", "#3B1F4E", "#4A1942", "#123332", "#3D2C1E", "#5C1A1A", "#264653", "#5A189A"] {
-                        let (r, resp) = ui.allocate_exact_size(vec2(38.0, 30.0), Sense::click());
-                        ui.painter().circle_filled(r.center(), 15.0, hex_color(preset));
-                        ui.painter().circle_stroke(r.center(), 15.0,
+                        let (r, resp) = ui.allocate_exact_size(vec2(36.0, 30.0), Sense::click());
+                        ui.painter().circle_filled(r.center(), 14.0, hex_color(preset));
+                        ui.painter().circle_stroke(r.center(), 14.0,
                             Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 80)));
                         if resp.clicked() {
                             s.island_color = preset.into();
@@ -1425,7 +1963,7 @@ impl App {
                             let mut hit = false;
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(*label).color(*col).size(12.0));
-                                let (r, _) = ui.allocate_exact_size(vec2(300.0, 18.0), Sense::hover());
+                                let (r, _) = ui.allocate_exact_size(vec2(280.0, 18.0), Sense::hover());
                                 hit = draw_slider(ui, r, &mut v, 0.0..=255.0, accent);
                             });
                             if hit {
@@ -1439,7 +1977,7 @@ impl App {
                 });
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.hex_input).desired_width(300.0));
+                    ui.add(egui::TextEdit::singleline(&mut self.hex_input).desired_width(260.0));
                     if ui.button("应用颜色").clicked() {
                         s.island_color = self.hex_input.clone();
                         changed = true;
@@ -1447,21 +1985,21 @@ impl App {
                 });
             });
             if palette_locked {
-                ui.label(egui::RichText::new("专辑自动变色播放中，手动调色已锁定")
+                ui.label(egui::RichText::new("专辑自动变色生效中，手动调色已锁定")
                     .size(11.0).color(Color32::from_rgba_unmultiplied(255,255,255,140)));
             }
             ui.add_space(14.0);
             changed |= toggle_row(ui, "根据专辑颜色自动变色", accent, &mut s.album_color);
             changed |= toggle_row(ui, "液态玻璃效果", accent, &mut s.liquid_glass);
-            changed |= slider_row(ui, "透明度", &mut s.island_opacity, 0.4..=1.0);
+            changed |= slider_row_accent(ui, "透明度", &mut s.island_opacity, 0.4..=1.0, accent);
 
             ui.add_space(8.0);
             ui.label(egui::RichText::new("个性签名（留空则按时间/天气自动推送问候）")
                 .color(Color32::WHITE).size(13.0));
             ui.add_space(8.0);
             let resp = ui.add(egui::TextEdit::singleline(&mut s.greeting_text)
-                .hint_text("输入你的个性签名…").desired_width(420.0));
-            if resp.lost_focus() { changed = true; }
+                .hint_text("输入你的个性签名…").desired_width(400.0));
+            if resp.lost_focus() || (resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) { changed = true; }
 
             section(ui, "展开与位置");
             let mut hover = s.expand_mode == "hover";
@@ -1472,20 +2010,92 @@ impl App {
             changed |= toggle_row(ui, "允许拖动岛改变横向位置", accent, &mut s.drag_position_enabled);
             changed |= toggle_row(ui, "大岛顶部显示日期/农历/节日", accent, &mut s.show_date_info);
             changed |= toggle_row(ui, "大岛顶部显示电量", accent, &mut s.show_battery);
-            changed |= slider_row(ui, "岛大小缩放", &mut s.island_scale, 0.85..=1.12);
-            changed |= slider_row(ui, "弹簧弹性", &mut s.elasticity, 0.0..=1.0);
+            changed |= slider_row_accent(ui, "岛大小缩放", &mut s.island_scale, 0.85..=1.12, accent);
+            changed |= slider_row_accent(ui, "弹簧弹性", &mut s.elasticity, 0.0..=1.0, accent);
 
             section(ui, "歌词与强调色");
-            changed |= slider_row(ui, "歌词字号", &mut s.lyric_font_size, 11.0..=20.0);
-            changed |= slider_row(ui, "专辑色强度", &mut s.album_color_intensity, 0.3..=1.6);
+            changed |= slider_row_accent(ui, "歌词字号", &mut s.lyric_font_size, 11.0..=20.0, accent);
+            if slider_row_accent(ui, "专辑色强度", &mut s.album_color_intensity, 0.3..=1.6, accent) {
+                changed = true;
+                // 即时重算（第 38 条），不等换封面
+                let raw = self.album_raw;
+                if raw.is_some() {
+                    // 借出 s 后再调用需要先结束借用：用临时强度重算在下方 changed 处理
+                    self.pending_album_recalc = true;
+                }
+            }
             changed |= toggle_row(ui, "强调色跟随岛背景颜色", accent, &mut s.accent_follow);
+            if !s.accent_follow {
+                ui.label(egui::RichText::new("手动强调色").color(Color32::WHITE).size(13.0));
+                ui.horizontal(|ui| {
+                    for preset in ["#4ADE80", "#38BDF8", "#A78BFA", "#FB923C", "#F472B6", "#FFC53D"] {
+                        let (r, resp) = ui.allocate_exact_size(vec2(36.0, 30.0), Sense::click());
+                        ui.painter().circle_filled(r.center(), 14.0, hex_color(preset));
+                        if resp.clicked() { s.manual_accent = preset.into(); changed = true; }
+                    }
+                });
+            }
 
             section(ui, "逻辑规则（自定义）");
             changed |= toggle_row(ui, "快捷键呼出可覆盖全屏自动隐藏", accent, &mut s.hotkey_overrides_fullscreen);
             changed |= toggle_row(ui, "天气预警优先于歌词显示", accent, &mut s.warning_top_priority);
             changed |= toggle_row(ui, "手动选的音乐软件锁定不自动切换", accent, &mut s.music_selector_lock);
-            ui.label(egui::RichText::new(format!("呼出快捷键：{}", s.hotkey_text))
-                .color(Color32::WHITE).size(13.0));
+            let mut autostart = s.autostart;
+            if toggle_row(ui, "开机自动启动", accent, &mut autostart) {
+                s.autostart = autostart;
+                system::autostart_set(autostart);
+                changed = true;
+            }
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(format!("呼出快捷键：{}", s.hotkey_text))
+                    .color(Color32::WHITE).size(13.0));
+                let label = if self.recording_hotkey { "按下组合键…" } else { "录制" };
+                if ui.button(label).clicked() { self.recording_hotkey = true; }
+            });
+            if self.recording_hotkey {
+                let (mods, key) = ui.input(|i| (i.modifiers, i.events.iter().find_map(|e| {
+                    if let egui::Event::Key { key, pressed: true, .. } = e { Some(*key) } else { None }
+                })));
+                if let Some(key) = key {
+                    self.recording_hotkey = false;
+                    let m = (if mods.alt { 1 } else { 0 }) | (if mods.ctrl { 2 } else { 0 })
+                        | (if mods.shift { 4 } else { 0 }) | (if mods.mac_cmd { 8 } else { 0 });
+                    if m == 0 {
+                        self.hotkey_error = "快捷键至少需要一个修饰键（Ctrl/Shift/Alt）".into();
+                    } else if let Some(vk) = egui_key_vk(key) {
+                        // 先停旧的再注册新的，冲突明确提示并恢复（第 55 条）
+                        if let Some(tid) = self.hotkey_tid.take() { system::hotkey_stop(tid); }
+                        std::thread::sleep(Duration::from_millis(60));
+                        let (tx, rx) = channel::<()>();
+                        match system::hotkey_start(m, vk, tx) {
+                            Ok(tid) => {
+                                self.hotkey_tid = Some(tid);
+                                self.hotkey_rx = rx;
+                                s.hotkey_mods = m;
+                                s.hotkey_vk = vk;
+                                s.hotkey_text = format!("{}{:?}",
+                                    [("Alt+", 1), ("Ctrl+", 2), ("Shift+", 4), ("Win+", 8)]
+                                        .iter().filter(|(_, b)| m & b != 0)
+                                        .map(|(t, _)| *t).collect::<String>(), key);
+                                self.hotkey_error.clear();
+                                changed = true;
+                            }
+                            Err(e) => {
+                                self.hotkey_error = format!("快捷键冲突，注册失败：{e}（已保留原快捷键）");
+                                let (tx, rx) = channel::<()>();
+                                if let Ok(tid) = system::hotkey_start(s.hotkey_mods, s.hotkey_vk, tx) {
+                                    self.hotkey_tid = Some(tid);
+                                    self.hotkey_rx = rx;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !self.hotkey_error.is_empty() {
+                ui.label(egui::RichText::new(&self.hotkey_error).size(11.0)
+                    .color(Color32::from_rgb(0xF8, 0x71, 0x71)));
+            }
             ui.label(egui::RichText::new("托盘图标可显示/隐藏/设置/退出").size(11.0)
                 .color(Color32::from_rgba_unmultiplied(255,255,255,153)));
 
@@ -1493,13 +2103,17 @@ impl App {
             ui.label(egui::RichText::new("Windows Decorator · 为大陆用户优化的灵动岛 + Dock（开发中）")
                 .size(11.0).color(Color32::from_rgba_unmultiplied(255,255,255,153)));
         });
+        if self.pending_album_recalc {
+            self.pending_album_recalc = false;
+            self.apply_album_raw();
+        }
         if changed { self.s.save(); }
     }
 
     fn draw_first_run(&mut self, ui: &mut egui::Ui, island: Rect) {
         // 首次引导三步（第 37 条）
         let p = ui.painter().clone();
-        let card = Rect::from_center_size(island.center(), vec2(340.0, 190.0));
+        let card = Rect::from_center_size(island.center(), vec2(400.0, 190.0));
         p.rect_filled(card, Rounding::same((20.0) as u8), Color32::from_rgb(0x22, 0x26, 0x30));
         p.rect_stroke(card, Rounding::same((20.0) as u8),
             Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 70)), egui::StrokeKind::Inside);
@@ -1513,7 +2127,7 @@ impl App {
         }
         let btn = Rect::from_center_size(pos2(card.center().x, card.max.y - 28.0), vec2(120.0, 36.0));
         let resp = ui.interact(btn, egui::Id::new("first-run-ok"), Sense::click());
-        p.rect_filled(btn, Rounding::same((18.0) as u8), accent_color(&self.s));
+        p.rect_filled(btn, Rounding::same((18.0) as u8), self.accent());
         p.text(btn.center(), Align2::CENTER_CENTER, "知道了", bold(14.0),
                Color32::from_rgb(0x10, 0x14, 0x10));
         if resp.clicked() {
@@ -1542,9 +2156,11 @@ fn toggle_row(ui: &mut egui::Ui, label: &str, accent: Color32, value: &mut bool)
             let t = ui.ctx().animate_value_with_time(
                 egui::Id::new(("toggle", label)), if *value { 1.0 } else { 0.0 }, 0.22);
             let p = ui.painter();
-            let track = if *value { accent } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 46)
-            };
+            let off = Color32::from_rgba_unmultiplied(255, 255, 255, 46);
+            let mixc = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
+            let track = Color32::from_rgba_unmultiplied(
+                mixc(off.r(), accent.r()), mixc(off.g(), accent.g()),
+                mixc(off.b(), accent.b()), mixc(off.a(), 255));
             p.rect_filled(r, Rounding::same(12), track);
             p.rect_stroke(r, Rounding::same(12), Stroke::new(1.0, Color32::from_rgba_unmultiplied(255,255,255,68)), egui::StrokeKind::Inside);
             let knob_x = r.min.x + 11.0 + t * 22.0;
@@ -1557,9 +2173,12 @@ fn toggle_row(ui: &mut egui::Ui, label: &str, accent: Color32, value: &mut bool)
 
 fn slider_row(ui: &mut egui::Ui, label: &str, value: &mut f32,
               range: std::ops::RangeInclusive<f32>) -> bool {
+    slider_row_accent(ui, label, value, range, Color32::from_rgb(0x4A, 0xDE, 0x80))
+}
+fn slider_row_accent(ui: &mut egui::Ui, label: &str, value: &mut f32,
+              range: std::ops::RangeInclusive<f32>, accent: Color32) -> bool {
     ui.label(egui::RichText::new(label).color(Color32::WHITE).size(13.0));
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-    let accent = Color32::from_rgb(0x4A, 0xDE, 0x80);
     let changed = draw_slider(ui, r, value, range, accent);
     ui.add_space(6.0);
     changed
@@ -1579,7 +2198,25 @@ fn style_child(ui: &mut egui::Ui, accent: Color32) {
     v.widgets.hovered.bg_fill = Color32::from_rgba_unmultiplied(255, 255, 255, 44);
 }
 
+fn egui_key_vk(key: egui::Key) -> Option<u32> {
+    use egui::Key::*;
+    Some(match key {
+        Space => 0x20,
+        A => 0x41, B => 0x42, C => 0x43, D => 0x44, E => 0x45, F => 0x46,
+        G => 0x47, H => 0x48, I => 0x49, J => 0x4A, K => 0x4B, L => 0x4C,
+        M => 0x4D, N => 0x4E, O => 0x4F, P => 0x50, Q => 0x51, R => 0x52,
+        S => 0x53, T => 0x54, U => 0x55, V => 0x56, W => 0x57, X => 0x58,
+        Y => 0x59, Z => 0x5A,
+        Num0 => 0x30, Num1 => 0x31, Num2 => 0x32, Num3 => 0x33, Num4 => 0x34,
+        Num5 => 0x35, Num6 => 0x36, Num7 => 0x37, Num8 => 0x38, Num9 => 0x39,
+        F1 => 0x70, F2 => 0x71, F3 => 0x72, F4 => 0x73, F5 => 0x74, F6 => 0x75,
+        F7 => 0x76, F8 => 0x77, F9 => 0x78, F10 => 0x79, F11 => 0x7A, F12 => 0x7B,
+        _ => return None,
+    })
+}
+
 fn main() -> eframe::Result {
+    if !system::single_instance() { return Ok(()); } // 单实例（第 9 条）
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([WIN_W, WIN_H])

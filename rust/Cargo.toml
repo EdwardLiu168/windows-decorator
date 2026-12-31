@@ -17,6 +17,7 @@ ureq = { version = "2", default-features = false, features = ["native-tls", "jso
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
+tray-icon = "0.19"
 windows = { version = "0.58", features = [
     "Foundation",
     "Foundation_Collections",
@@ -26,6 +27,20 @@ windows = { version = "0.58", features = [
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Storage_Streams",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Security",
+    "Win32_System_Variant",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Ole",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Wmi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 # 瘦身（第 8 条）：Rust 地基的立项理由之一

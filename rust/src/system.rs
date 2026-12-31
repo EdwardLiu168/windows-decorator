@@ -1,0 +1,340 @@
+//! 系统层（第 9/17/18/29/32/33/34/35/55 条）：托盘、全局热键、音量/亮度真实控制、
+//! 进程排行、全屏/最大化检测、全局光标、单实例、开机自启。
+use std::sync::mpsc::Sender;
+
+#[derive(Clone, Debug)]
+pub struct ProcRow {
+    pub name: String,
+    pub cpu: f32,      // %
+    pub mem_mb: f32,
+    pub own: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DisplayMode { Normal, Maximized, Fullscreen }
+
+// ---------- 非 Windows 桩（本地 cargo check 用，实机走 windows 分支） ----------
+#[cfg(not(windows))]
+pub mod imp {
+    use super::*;
+    pub fn cursor_pos() -> Option<(f32, f32)> { None }
+    pub fn left_down() -> bool { false }
+    pub fn display_mode() -> DisplayMode { DisplayMode::Normal }
+    pub fn cursor_monitor() -> Option<(f32, f32, f32, f32)> { None }
+    pub fn volume_get() -> Option<f32> { None }
+    pub fn volume_set(_v: f32) {}
+    pub fn brightness_get() -> Option<f32> { None }
+    pub fn brightness_set(_v: f32) {}
+    pub fn processes(_prev: &mut std::collections::HashMap<String, (u64, std::time::Instant)>) -> Vec<ProcRow> { Vec::new() }
+    pub fn storage() -> Option<(f32, String)> { None }
+    pub fn single_instance() -> bool { true }
+    pub fn autostart_get() -> bool { false }
+    pub fn autostart_set(_on: bool) {}
+    pub fn hotkey_start(_mods: u32, _vk: u32, _tx: Sender<()>) -> Result<u32, String> { Err("非 Windows".into()) }
+    pub fn hotkey_stop(_tid: u32) {}
+}
+
+#[cfg(windows)]
+pub mod imp {
+    use super::*;
+    use std::collections::HashMap;
+    use std::time::Instant;
+    use windows::core::{Interface, PCWSTR, PWSTR};
+    use windows::Win32::Foundation::*;
+    use windows::Win32::Graphics::Gdi::*;
+    use windows::Win32::Media::Audio::*;
+    use windows::Win32::Media::Audio::Endpoints::*;
+    use windows::Win32::System::Com::*;
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    use windows::Win32::System::ProcessStatus::*;
+    use windows::Win32::System::Registry::*;
+    use windows::Win32::System::Threading::*;
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+
+    fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+    pub fn cursor_pos() -> Option<(f32, f32)> {
+        unsafe {
+            let mut pt = POINT::default();
+            GetCursorPos(&mut pt).ok()?;
+            Some((pt.x as f32, pt.y as f32))
+        }
+    }
+    pub fn left_down() -> bool {
+        unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 }
+    }
+
+    /// 前台窗口模式（第 29 条）：盖满显示器=真全屏隐藏；盖满工作区=最大化紧凑胶囊。
+    /// 按前台窗口所在显示器判断（第 32 条多屏），排除自己进程。
+    pub fn display_mode() -> DisplayMode {
+        unsafe {
+            let hwnd = GetForegroundWindow();
+            if hwnd.0.is_null() { return DisplayMode::Normal; }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == GetCurrentProcessId() { return DisplayMode::Normal; }
+            let mut rect = RECT::default();
+            if GetWindowRect(hwnd, &mut rect).is_err() { return DisplayMode::Normal; }
+            let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(mon, &mut mi).as_bool() { return DisplayMode::Normal; }
+            let covers = |r: RECT| rect.left <= r.left + 2 && rect.top <= r.top + 2
+                && rect.right >= r.right - 2 && rect.bottom >= r.bottom - 2;
+            if covers(mi.rcMonitor) { DisplayMode::Fullscreen }
+            else if covers(mi.rcWork) { DisplayMode::Maximized }
+            else { DisplayMode::Normal }
+        }
+    }
+
+    /// 光标所在显示器矩形（物理像素），启动时把岛放到这块屏（第 32 条）
+    pub fn cursor_monitor() -> Option<(f32, f32, f32, f32)> {
+        unsafe {
+            let mut pt = POINT::default();
+            GetCursorPos(&mut pt).ok()?;
+            let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(mon, &mut mi).as_bool() { return None; }
+            let r = mi.rcMonitor;
+            Some((r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32))
+        }
+    }
+
+    // ---------- 音量：CoreAudio 真实控制（第 5/17/18 条，轮询 150ms 近实时同步） ----------
+    fn endpoint_volume() -> Option<IAudioEndpointVolume> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let enumerator: IMMDeviceEnumerator =
+                CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
+            let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia).ok()?;
+            device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None).ok()
+        }
+    }
+    pub fn volume_get() -> Option<f32> {
+        unsafe { endpoint_volume()?.GetMasterVolumeLevelScalar().ok() }
+    }
+    pub fn volume_set(v: f32) {
+        unsafe {
+            if let Some(ev) = endpoint_volume() {
+                let _ = ev.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null());
+            }
+        }
+    }
+
+    // ---------- 亮度：WMI 笔记本路径（第 17 条，C# 同接口） ----------
+    // root\WMI: WmiMonitorBrightness.CurrentBrightness 读；
+    // WmiMonitorBrightnessMethods.WmiSetBrightness(Timeout, Brightness) 写，吸附 Level 档位。
+    fn wmi_connect() -> Option<windows::Win32::System::Wmi::IWbemServices> {
+        use windows::Win32::System::Wmi::*;
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let _ = CoInitializeSecurity(None, -1, None, None,
+                RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE, None,
+                EOAC_NONE, None);
+            let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER).ok()?;
+            let ns = windows::core::BSTR::from("root\\WMI");
+            locator.ConnectServer(&ns, None, None, None, 0, None, None).ok()
+        }
+    }
+    fn wmi_query_first(svc: &windows::Win32::System::Wmi::IWbemServices, wql: &str)
+        -> Option<windows::Win32::System::Wmi::IWbemClassObject>
+    {
+        use windows::Win32::System::Wmi::*;
+        unsafe {
+            let lang = windows::core::BSTR::from("WQL");
+            let q = windows::core::BSTR::from(wql);
+            let en = svc.ExecQuery(&lang, &q,
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None).ok()?;
+            let mut objs = [None];
+            let mut returned = 0u32;
+            let _ = en.Next(2000, &mut objs, &mut returned);
+            if returned == 0 { return None; }
+            objs[0].take()
+        }
+    }
+    fn variant_u8(obj: &windows::Win32::System::Wmi::IWbemClassObject, name: &str) -> Option<u8> {
+        unsafe {
+            let mut var = windows::core::VARIANT::default();
+            obj.Get(PCWSTR(wide(name).as_ptr()), 0, &mut var, None, None).ok()?;
+            let n = i32::try_from(&var).ok()?;
+            Some(n.clamp(0, 100) as u8)
+        }
+    }
+    pub fn brightness_get() -> Option<f32> {
+        let svc = wmi_connect()?;
+        let obj = wmi_query_first(&svc, "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE")
+            .or_else(|| wmi_query_first(&svc, "SELECT CurrentBrightness FROM WmiMonitorBrightness"))?;
+        variant_u8(&obj, "CurrentBrightness").map(|v| v as f32 / 100.0)
+    }
+    pub fn brightness_set(v: f32) {
+        use windows::Win32::System::Wmi::*;
+        let Some(svc) = wmi_connect() else { return };
+        let Some(obj) = wmi_query_first(&svc, "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE")
+            .or_else(|| wmi_query_first(&svc, "SELECT * FROM WmiMonitorBrightnessMethods"))
+        else { return };
+        unsafe {
+            // 实例路径 __PATH
+            let mut path_var = windows::core::VARIANT::default();
+            if obj.Get(PCWSTR(wide("__PATH").as_ptr()), 0, &mut path_var, None, None).is_err() { return; }
+            let Ok(path) = windows::core::BSTR::try_from(&path_var) else { return };
+            // 方法入参
+            let mut in_class = None;
+            if obj.GetMethod(PCWSTR(wide("WmiSetBrightness").as_ptr()), 0,
+                             &mut in_class, std::ptr::null_mut()).is_err() { return; }
+            let Some(in_class) = in_class else { return };
+            let Ok(in_inst) = in_class.SpawnInstance(0) else { return };
+            let put = |name: &str, val: i32| {
+                let var = windows::core::VARIANT::from(val);
+                let _ = in_inst.Put(PCWSTR(wide(name).as_ptr()), 0, &var, 0);
+            };
+            put("Timeout", 1);
+            put("Brightness", (v.clamp(0.0, 1.0) * 100.0).round() as i32);
+            let method = windows::core::BSTR::from("WmiSetBrightness");
+            let _ = svc.ExecMethod(&path, &method, Default::default(), None, &in_inst, None, None);
+        }
+    }
+
+    // ---------- 进程排行（第 35/47/63/74 条）：Toolhelp 枚举 + 内存 + CPU 差分，按应用聚合 ----------
+    pub fn processes(prev: &mut HashMap<String, (u64, Instant)>) -> Vec<ProcRow> {
+        unsafe {
+            let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return Vec::new() };
+            let mut entry = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut agg: HashMap<String, (u64, f32, bool)> = HashMap::new(); // name -> (cpu_time_100ns, mem_mb, own)
+            let own_pid = GetCurrentProcessId();
+            if Process32FirstW(snap, &mut entry).is_ok() {
+                loop {
+                    let name = String::from_utf16_lossy(&entry.szExeFile)
+                        .trim_end_matches('\0').to_string();
+                    let pid = entry.th32ProcessID;
+                    if pid > 4 && !name.is_empty() {
+                        if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                            let mut mem_mb = 0.0f32;
+                            let mut pmc = PROCESS_MEMORY_COUNTERS::default();
+                            pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+                            if GetProcessMemoryInfo(h, &mut pmc, pmc.cb).is_ok() {
+                                mem_mb = pmc.WorkingSetSize as f32 / 1_048_576.0;
+                            }
+                            let (mut c, mut e, mut k, mut u) =
+                                (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+                            let mut cpu_time = 0u64;
+                            if GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).is_ok() {
+                                let v = |t: FILETIME| ((t.dwHighDateTime as u64) << 32) | t.dwLowDateTime as u64;
+                                cpu_time = v(k) + v(u);
+                            }
+                            let slot = agg.entry(name).or_insert((0, 0.0, false));
+                            slot.0 += cpu_time;
+                            slot.1 += mem_mb;
+                            if pid == own_pid { slot.2 = true; }
+                            let _ = CloseHandle(h);
+                        }
+                    }
+                    if Process32NextW(snap, &mut entry).is_err() { break; }
+                }
+            }
+            let _ = CloseHandle(snap);
+            let now = Instant::now();
+            let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1) as f64;
+            let mut rows: Vec<ProcRow> = agg.into_iter().map(|(name, (cpu_time, mem_mb, own))| {
+                let cpu = match prev.get(&name) {
+                    Some((pt, at)) => {
+                        let dt = now.duration_since(*at).as_secs_f64();
+                        if dt > 0.1 {
+                            ((cpu_time.saturating_sub(*pt)) as f64 / 10_000_000.0 / dt / cores * 100.0) as f32
+                        } else { 0.0 }
+                    }
+                    None => 0.0,
+                };
+                prev.insert(name.clone(), (cpu_time, now));
+                ProcRow { name: name.trim_end_matches(".exe").to_string(), cpu, mem_mb, own }
+            }).collect();
+            rows.retain(|r| r.mem_mb > 1.0 || r.cpu > 0.1);
+            rows
+        }
+    }
+
+    pub fn storage() -> Option<(f32, String)> {
+        unsafe {
+            let root = wide("C:\\");
+            let (mut free, mut total, mut total_free) = (0u64, 0u64, 0u64);
+            windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+                PCWSTR(root.as_ptr()), Some(&mut free), Some(&mut total), Some(&mut total_free)).ok()?;
+            if total == 0 { return None; }
+            let used = total - free;
+            Some((used as f32 / total as f32 * 100.0,
+                  format!("{:.0} / {:.0} GB", used as f64 / 1e9, total as f64 / 1e9)))
+        }
+    }
+
+    // ---------- 单实例（第 9 条）/ 开机自启 ----------
+    pub fn single_instance() -> bool {
+        unsafe {
+            let name = wide("WindowsDecoratorRustSingleInstance");
+            match CreateMutexW(None, false, PCWSTR(name.as_ptr())) {
+                Ok(_h) => GetLastError() != ERROR_ALREADY_EXISTS,
+                Err(_) => true,
+            }
+        }
+    }
+    const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
+    pub fn autostart_get() -> bool {
+        unsafe {
+            let mut key = HKEY::default();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide(RUN_KEY).as_ptr()), 0,
+                             KEY_READ, &mut key).is_err() { return false; }
+            let mut ty = REG_VALUE_TYPE::default();
+            let ok = RegQueryValueExW(key, PCWSTR(wide("WindowsDecorator").as_ptr()),
+                None, Some(&mut ty), None, None).is_ok();
+            let _ = RegCloseKey(key);
+            ok
+        }
+    }
+    pub fn autostart_set(on: bool) {
+        unsafe {
+            let mut key = HKEY::default();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(wide(RUN_KEY).as_ptr()), 0,
+                             KEY_SET_VALUE, &mut key).is_err() { return; }
+            if on {
+                if let Ok(exe) = std::env::current_exe() {
+                    let val = wide(&format!("\"{}\"", exe.display()));
+                    let bytes = std::slice::from_raw_parts(
+                        val.as_ptr() as *const u8, val.len() * 2);
+                    let _ = RegSetValueExW(key, PCWSTR(wide("WindowsDecorator").as_ptr()),
+                        0, REG_SZ, Some(bytes));
+                }
+            } else {
+                let _ = RegDeleteValueW(key, PCWSTR(wide("WindowsDecorator").as_ptr()));
+            }
+            let _ = RegCloseKey(key);
+        }
+    }
+
+    // ---------- 全局热键（第 34/55 条）：RegisterHotKey 真注册，冲突返回 Err 明确提示 ----------
+    pub fn hotkey_start(mods: u32, vk: u32, tx: Sender<()>) -> Result<u32, String> {
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<u32, String>>();
+        std::thread::spawn(move || unsafe {
+            let tid = GetCurrentThreadId();
+            let m = HOT_KEY_MODIFIERS(mods) | MOD_NOREPEAT;
+            match RegisterHotKey(None, 1, m, vk) {
+                Ok(()) => { let _ = ready_tx.send(Ok(tid)); }
+                Err(e) => { let _ = ready_tx.send(Err(format!("{e}"))); return; }
+            }
+            let mut msg = MSG::default();
+            loop {
+                let r = GetMessageW(&mut msg, None, 0, 0);
+                if r.0 <= 0 { break; }
+                if msg.message == WM_HOTKEY {
+                    if tx.send(()).is_err() { break; }
+                } else if msg.message == WM_QUIT {
+                    break;
+                }
+            }
+            let _ = UnregisterHotKey(None, 1);
+        });
+        ready_rx.recv().unwrap_or_else(|_| Err("热键线程启动失败".into()))
+    }
+    pub fn hotkey_stop(tid: u32) {
+        unsafe { let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)); }
+    }
+}
+
+pub use imp::*;

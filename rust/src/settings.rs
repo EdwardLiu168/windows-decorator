@@ -32,8 +32,12 @@ pub struct Settings {
     pub recent_cities: Vec<String>,   // 第 51 条
     pub show_date_info: bool,         // 第 77 条
     pub show_battery: bool,           // 第 77 条
-    pub volume: f32,                  // 骨架版滑杆状态（系统音量接入见 MIGRATION.md）
+    pub volume: f32,
     pub brightness: f32,
+    pub hotkey_mods: u32,             // MOD_ALT=1 CTRL=2 SHIFT=4 WIN=8（第 55 条）
+    pub hotkey_vk: u32,               // 虚拟键码，默认空格 0x20
+    pub autostart: bool,
+    pub selected_music_app: String,   // 多音乐选择器锁定目标（第 4/44 条），空=自动
 }
 
 impl Default for Settings {
@@ -67,6 +71,10 @@ impl Default for Settings {
             show_battery: true,
             volume: 0.5,
             brightness: 0.7,
+            hotkey_mods: 2 | 4,
+            hotkey_vk: 0x20,
+            autostart: false,
+            selected_music_app: String::new(),
         }
     }
 }
