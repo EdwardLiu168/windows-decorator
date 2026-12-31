@@ -12,6 +12,12 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
   </PropertyGroup>
 
+  <!-- 晴川观象 token：构建时由 Actions Secret QC_METEO_TOKEN 经环境变量注入，
+       绝不写进源码；无 secret 时为空，运行时自动 Open-Meteo 兜底 -->
+  <ItemGroup>
+    <AssemblyMetadata Include="QcMeteoToken" Value="$(QC_METEO_TOKEN)" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="System.Management" Version="8.0.0" />
     <Reference Include="UIAutomationClient" />

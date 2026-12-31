@@ -1,4 +1,6 @@
 using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Reflection;
 using System.Text.Json;
 
 namespace WindowsDecorator.Services;
@@ -16,7 +18,7 @@ public sealed record WeatherInfo(
     double PressureHpa, double VisibilityKm, double UvIndex, string UvLabel,
     string Sunrise, string Sunset, DateTime? SunriseTime, DateTime? SunsetTime,
     int PrecipProbMax, double PrecipMm, double WindGustKmh, int CloudCover, bool IsDay,
-    string? Warning, string LifeAdvice);
+    string? Warning, string LifeAdvice, bool OfficialWarning = false);
 
 public sealed class WeatherService
 {
@@ -71,7 +73,202 @@ public sealed class WeatherService
         i < arr.GetArrayLength() && arr[i].ValueKind == JsonValueKind.Number
             ? arr[i].GetDouble() : fallback;
 
+
+    // ---------- 晴川观象 qc-meteo（26）----------
+    // Token 绝不进源码：构建时由 GitHub Actions Secret QC_METEO_TOKEN 经
+    // csproj AssemblyMetadata 注入 exe；本地开发可用环境变量覆盖。
+    // 无 token / 晴川失败 → 自动 Open-Meteo 兜底；结果积极缓存 30 分钟，
+    // 失败时先用 6 小时内旧缓存，避免频繁打接口。
+    private WeatherInfo? _cache;
+    private DateTime _cacheAt = DateTime.MinValue;
+    private string _cacheCity = "";
+
+    private static string? QcToken()
+    {
+        var env = Environment.GetEnvironmentVariable("QC_METEO_TOKEN");
+        if (!string.IsNullOrWhiteSpace(env)) return env.Trim();
+        var meta = Assembly.GetExecutingAssembly()
+            .GetCustomAttributes<AssemblyMetadataAttribute>()
+            .FirstOrDefault(a => a.Key == "QcMeteoToken")?.Value;
+        return string.IsNullOrWhiteSpace(meta) ? null : meta.Trim();
+    }
+
     public async Task<WeatherInfo?> GetAsync()
+    {
+        await LocateAsync();
+        if (_cache is not null && _cacheCity == _city &&
+            DateTime.Now - _cacheAt < TimeSpan.FromMinutes(30))
+            return _cache;
+
+        WeatherInfo? result = null;
+        var token = QcToken();
+        if (token is not null)
+        {
+            try { result = await GetQcAsync(token); }
+            catch { result = null; }
+        }
+        if (result is null)
+        {
+            // 晴川挂/无 token：6 小时内旧缓存优先于再打兜底源（积极缓存）
+            if (_cache is not null && _cacheCity == _city &&
+                DateTime.Now - _cacheAt < TimeSpan.FromHours(6) && token is not null)
+                return _cache;
+            result = await GetOpenMeteoAsync();
+        }
+        if (result is not null)
+        {
+            _cache = result;
+            _cacheAt = DateTime.Now;
+            _cacheCity = _city;
+        }
+        return result ?? _cache;
+    }
+
+    private static JsonElement? Pick(JsonElement e, params string[] names)
+    {
+        foreach (var n in names)
+            if (e.ValueKind == JsonValueKind.Object && e.TryGetProperty(n, out var v) &&
+                v.ValueKind is not (JsonValueKind.Null or JsonValueKind.Undefined))
+                return v;
+        return null;
+    }
+
+    private static double PickNum(JsonElement e, double fallback, params string[] names)
+    {
+        var v = Pick(e, names);
+        if (v is null) return fallback;
+        if (v.Value.ValueKind == JsonValueKind.Number) return v.Value.GetDouble();
+        return double.TryParse(v.Value.GetString(), out var d) ? d : fallback;
+    }
+
+    private static string PickStr(JsonElement e, string fallback, params string[] names)
+    {
+        var v = Pick(e, names);
+        if (v is null) return fallback;
+        return v.Value.ValueKind == JsonValueKind.String
+            ? v.Value.GetString() ?? fallback
+            : v.Value.ToString();
+    }
+
+    private async Task<WeatherInfo?> GetQcAsync(string token)
+    {
+        var city = Uri.EscapeDataString(_city);
+        using var req = new HttpRequestMessage(HttpMethod.Get,
+            $"https://meteo.weishenai.cn/api/v1/meteo/weather?city={city}&days=7&hours=24");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        using var resp = await Http.SendAsync(req);
+        if (!resp.IsSuccessStatusCode) return null;
+        var json = await resp.Content.ReadAsStringAsync();
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        if (Pick(root, "data") is { ValueKind: JsonValueKind.Object } data) root = data;
+        var now = Pick(root, "now", "current", "realtime") ?? root;
+        var text = PickStr(now, "", "text", "weather", "condition", "desc");
+        if (string.IsNullOrEmpty(text)) return null; // 结构对不上就兜底，不硬凑
+        var temp = PickNum(now, double.NaN, "temp", "temperature", "temp_c");
+        if (double.IsNaN(temp)) return null;
+        var isDay = DateTime.Now.Hour is >= 6 and < 19;
+        var (icon, color) = KindForText(text, isDay);
+        var loc = Pick(root, "location");
+        var cityName = loc is not null
+            ? PickStr(loc.Value, _city, "display_name", "name", "city") : _city;
+        var windMs = PickNum(now, 0, "wind_speed_ms", "windSpeedMs");
+        var windKmh = windMs > 0 ? windMs * 3.6
+            : PickNum(now, 0, "wind_speed_kmh", "wind_speed", "windSpeed");
+        if (windKmh is > 0 and < 25 && Pick(now, "wind_speed_kmh") is null)
+            windKmh *= 3.6; // 晴川风速多为 m/s
+
+        var hourly = new List<HourForecast>();
+        if (Pick(root, "hourly", "hours", "hourly_forecast") is
+            { ValueKind: JsonValueKind.Array } hours)
+            foreach (var h in hours.EnumerateArray().Take(24))
+            {
+                var ht = PickStr(h, "", "text", "weather", "condition");
+                var (hi, hc) = KindForText(ht, isDay);
+                var time = PickStr(h, "", "time", "hour", "fx_time", "datetime");
+                if (DateTime.TryParse(time, out var parsed))
+                    time = hourly.Count == 0 ? "现在" : $"{parsed.Hour}:00";
+                hourly.Add(new HourForecast(time, hi, hc,
+                    PickNum(h, temp, "temp", "temperature"),
+                    (int)Math.Round(PickNum(h, 0, "precip_prob", "pop", "precipitation_probability")),
+                    PickNum(h, 0, "precip_mm", "precipitation", "precip"),
+                    PickNum(h, windKmh, "wind_speed_kmh", "wind_speed") * 1));
+            }
+
+        var daily = new List<DayForecast>();
+        string[] week = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
+        if (Pick(root, "daily", "days", "daily_forecast", "forecast") is
+            { ValueKind: JsonValueKind.Array } days)
+            foreach (var d in days.EnumerateArray().Take(7))
+            {
+                var dt = PickStr(d, "", "text_day", "text", "weather", "condition");
+                var (di, dc) = KindForText(dt);
+                var dateStr = PickStr(d, "", "date", "fx_date", "day");
+                var label = daily.Count == 0 ? "今天"
+                    : DateTime.TryParse(dateStr, out var pd) ? week[(int)pd.DayOfWeek] : dateStr;
+                daily.Add(new DayForecast(label, di, dc, dt,
+                    PickNum(d, temp, "temp_min", "min", "low", "temp_low"),
+                    PickNum(d, temp, "temp_max", "max", "high", "temp_high"),
+                    (int)Math.Round(PickNum(d, 0, "precip_prob", "pop", "precipitation_probability"))));
+            }
+
+        // 官方预警（中央气象台同步）：warnings 数组或字符串
+        string? warning = null;
+        var warnEl = Pick(root, "warnings", "warning", "alerts", "alert");
+        if (warnEl is { ValueKind: JsonValueKind.Array } arr && arr.GetArrayLength() > 0)
+        {
+            var first = arr[0];
+            warning = first.ValueKind == JsonValueKind.String
+                ? first.GetString()
+                : PickStr(first, "", "title", "headline", "name", "text", "type");
+            if (string.IsNullOrWhiteSpace(warning)) warning = null;
+            else if (!warning.Contains("预警")) warning += "预警";
+        }
+        else if (warnEl is { ValueKind: JsonValueKind.String } ws &&
+                 !string.IsNullOrWhiteSpace(ws.GetString()))
+            warning = ws.GetString();
+
+        // 生活指数 → 建议文案
+        var advice = "";
+        if (Pick(root, "life_indices", "indices", "life_index") is
+            { ValueKind: JsonValueKind.Array } idx)
+            advice = string.Join("；", idx.EnumerateArray().Take(3).Select(i =>
+                PickStr(i, "", "name", "title") + " " +
+                PickStr(i, "", "level", "category", "text", "desc")).Where(x => x.Trim().Length > 1));
+        if (string.IsNullOrWhiteSpace(advice))
+            advice = LifeAdvice(temp, 0, daily.FirstOrDefault()?.PrecipProb ?? 0, null, 0, windKmh);
+
+        // 逐小时/逐日缺失时用 Open-Meteo 补齐展示层，实况与预警仍以晴川为准
+        WeatherInfo? supplement = null;
+        if (hourly.Count == 0 || daily.Count == 0)
+            supplement = await GetOpenMeteoAsync();
+        if (hourly.Count == 0 && supplement is not null) hourly = supplement.Hourly;
+        if (daily.Count == 0 && supplement is not null) daily = supplement.Daily;
+
+        return new WeatherInfo(
+            cityName, temp, text,
+            PickNum(now, temp, "feels_like", "feelsLike", "apparent_temperature", "feel_temp"),
+            icon, color,
+            (int)Math.Round(PickNum(now, supplement?.Humidity ?? 0, "humidity", "relative_humidity")),
+            windKmh,
+            PickStr(now, supplement?.WindDirection ?? "", "wind_dir", "wind_direction", "windDir"),
+            hourly, daily,
+            daily.Count > 0 ? daily[0].MinC : temp,
+            daily.Count > 0 ? daily[0].MaxC : temp,
+            supplement?.Aqi, supplement?.AqiLabel ?? "暂无", supplement?.Pm25,
+            PickNum(now, supplement?.PressureHpa ?? 0, "pressure", "pressure_hpa"),
+            PickNum(now, supplement?.VisibilityKm ?? 0, "visibility_km", "visibility"),
+            supplement?.UvIndex ?? 0, supplement?.UvLabel ?? "低",
+            supplement?.Sunrise ?? "--:--", supplement?.Sunset ?? "--:--",
+            supplement?.SunriseTime, supplement?.SunsetTime,
+            daily.FirstOrDefault()?.PrecipProb ?? 0,
+            PickNum(now, 0, "precip_mm", "precipitation", "precip"),
+            supplement?.WindGustKmh ?? windKmh,
+            supplement?.CloudCover ?? 0, isDay,
+            warning, advice, OfficialWarning: warning is not null);
+    }
+
+    private async Task<WeatherInfo?> GetOpenMeteoAsync()
     {
         try
         {
@@ -253,19 +450,34 @@ public sealed class WeatherService
         _ => "极高",
     };
 
+    /// <summary>图标 kind（WeatherIcons 矢量绘制）+ 代表色。</summary>
     public static (string Icon, string Color) IconFor(int code, bool isDay = true) => code switch
     {
-        0 => isDay ? ("☀", "#FFC53D") : ("☾", "#FDE68A"),
-        1 or 2 => isDay ? ("⛅", "#FFD166") : ("☁", "#B8C5D6"),
-        3 => ("☁", "#B8C5D6"),
-        45 or 48 => ("≋", "#A8B8C8"),
-        51 or 53 or 55 => ("☂", "#7DD3FC"),
-        61 or 63 or 65 or 66 or 67 => ("☂", "#38BDF8"),
-        71 or 73 or 75 or 77 or 85 or 86 => ("❄", "#E0F2FE"),
-        80 or 81 or 82 => ("☂", "#38BDF8"),
-        95 or 96 or 99 => ("⚡", "#FACC15"),
-        _ => ("☀", "#FFC53D"),
+        0 => isDay ? ("sunny", "#FFC53D") : ("clear-night", "#FDE68A"),
+        1 or 2 => isDay ? ("partly", "#FFD166") : ("partly-night", "#B8C5D6"),
+        3 => ("overcast", "#B8C5D6"),
+        45 or 48 => ("fog", "#A8B8C8"),
+        51 or 53 or 55 => ("drizzle", "#7DD3FC"),
+        61 or 63 or 65 or 66 or 67 => ("rain", "#38BDF8"),
+        71 or 73 or 75 or 77 or 85 or 86 => ("snow", "#E0F2FE"),
+        80 or 81 or 82 => ("rain", "#38BDF8"),
+        95 or 96 or 99 => ("thunder", "#FACC15"),
+        _ => ("sunny", "#FFC53D"),
     };
+
+    /// <summary>中文天气文本（晴川）→ 图标 kind。</summary>
+    public static (string Icon, string Color) KindForText(string text, bool isDay = true)
+    {
+        if (text.Contains('雷')) return ("thunder", "#FACC15");
+        if (text.Contains('雪')) return ("snow", "#E0F2FE");
+        if (text.Contains("毛毛雨") || text.Contains("小雨")) return ("drizzle", "#7DD3FC");
+        if (text.Contains('雨')) return ("rain", "#38BDF8");
+        if (text.Contains('雾') || text.Contains('霾')) return ("fog", "#A8B8C8");
+        if (text.Contains('阴')) return ("overcast", "#B8C5D6");
+        if (text.Contains('多云')) return isDay ? ("partly", "#FFD166") : ("partly-night", "#B8C5D6");
+        if (text.Contains('晴')) return isDay ? ("sunny", "#FFC53D") : ("clear-night", "#FDE68A");
+        return ("cloudy", "#B8C5D6");
+    }
 
     private static string WindDir(double deg)
     {

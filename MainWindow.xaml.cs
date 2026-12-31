@@ -39,6 +39,10 @@ public partial class MainWindow : Window
     private MediaInfo? _media;
     private string? _currentLyric;
     private WeatherInfo? _weather;
+    private string? _dismissedWarning; // 25：点开详情后关闭的提醒，不再常驻胶囊
+    private string? ActiveWarning =>
+        _weather?.Warning is not null && _weather.Warning != _dismissedWarning
+            ? _weather.Warning : null;
     private int _displayMode; // 0 正常 1 紧凑(最大化) 2 隐藏(真全屏)
     private bool _lyricMode;
     private string _clockSongKey = "";
@@ -646,18 +650,16 @@ public partial class MainWindow : Window
         {
             WeatherText.Text = $"{_weather.City} {_weather.TempC:0}°C {_weather.Description}";
             WeatherSubText.Text = $"体感 {_weather.FeelsLikeC:0}°C · 湿度 {_weather.Humidity}%";
-            if (_weather.Warning is not null)
+            if (ActiveWarning is not null)
             {
-                // 天气提醒推上小胶囊（优先级高于歌词），点击直达天气详情
-                WeatherIconText.Text = "⚠";
-                WeatherIconText.Foreground = Brush("#F59E0B");
-                WeatherCapsuleText.Text = _weather.Warning;
+                // 天气提醒/官方预警推上小胶囊（优先级高于歌词），点击直达详情并关闭
+                WeatherIconHost.Content = WeatherIcons.Create("warning", 22);
+                WeatherCapsuleText.Text = ActiveWarning;
                 WeatherCapsuleText.Foreground = Brush("#FDE68A");
             }
             else
             {
-                WeatherIconText.Text = _weather.Icon;
-                WeatherIconText.Foreground = Brush(_weather.IconColor);
+                WeatherIconHost.Content = WeatherIcons.Create(_weather.Icon, 22);
                 WeatherCapsuleText.Text = $"{_weather.TempC:0}°C {_weather.Description}";
                 WeatherCapsuleText.Foreground = Brush("White");
             }
@@ -671,8 +673,7 @@ public partial class MainWindow : Window
     {
         if (_weather is null) return;
         var w = _weather;
-        WeatherBigIcon.Text = w.Icon;
-        WeatherBigIcon.Foreground = Brush(w.IconColor);
+        WeatherBigIcon.Content = WeatherIcons.Create(w.Icon, 56);
         AnimateWeatherIcon(w.Icon);
         WeatherBigText.Text = $"{w.TempC:0}°C {w.Description}";
         WeatherDetailText.Text =
@@ -681,7 +682,10 @@ public partial class MainWindow : Window
         WeatherWarningBanner.Visibility =
             w.Warning is not null ? Visibility.Visible : Visibility.Collapsed;
         WeatherWarningText.Text = w.Warning is not null
-            ? $"⚠ {w.Warning}（本地提醒，非气象台官方预警）" : "";
+            ? w.OfficialWarning
+                ? $"⚠ {w.Warning}（中央气象台官方预警）"
+                : $"⚠ {w.Warning}（本地提醒，非气象台官方预警）"
+            : "";
         WeatherAdviceText.Text = w.LifeAdvice;
 
         // 逐小时卡片 + 温度曲线
@@ -690,7 +694,12 @@ public partial class MainWindow : Window
         {
             var panel = new StackPanel { Width = 52 };
             panel.Children.Add(Centered(h.Time, "#99FFFFFF", 11));
-            panel.Children.Add(Centered(h.Icon, h.IconColor, 20));
+            panel.Children.Add(new ContentControl
+            {
+                Content = WeatherIcons.Create(h.Icon, 26),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 3, 0, 3),
+            });
             panel.Children.Add(Centered($"{h.TempC:0}°", "White", 13));
             panel.Children.Add(Centered(
                 h.PrecipProb > 0 ? $"💧{h.PrecipProb}%" : " ",
@@ -719,7 +728,14 @@ public partial class MainWindow : Window
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.Children.Add(Cell(d.Day, "White", 13, 0));
-            grid.Children.Add(Cell(d.Icon, d.IconColor, 16, 1));
+            var dayIcon = new ContentControl
+            {
+                Content = WeatherIcons.Create(d.Icon, 22),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Grid.SetColumn(dayIcon, 1);
+            grid.Children.Add(dayIcon);
             grid.Children.Add(Cell(
                 d.PrecipProb > 0 ? $"{d.Description} 💧{d.PrecipProb}%" : d.Description,
                 "#99FFFFFF", 12, 2));
@@ -838,7 +854,7 @@ public partial class MainWindow : Window
     {
         WeatherBigIcon.BeginAnimation(OpacityProperty, null);
         WeatherBigIcon.Opacity = 1;
-        if (icon == "☀")
+        if (icon == "sunny")
         {
             var rotate = new RotateTransform();
             WeatherBigIcon.RenderTransform = rotate;
@@ -850,7 +866,7 @@ public partial class MainWindow : Window
         {
             var move = new TranslateTransform();
             WeatherBigIcon.RenderTransform = move;
-            var vertical = icon is "☂" or "❄" or "⚡";
+            var vertical = icon is "rain" or "drizzle" or "snow" or "thunder";
             var anim = new DoubleAnimation(-3, 3, TimeSpan.FromMilliseconds(1400))
             {
                 AutoReverse = true,
@@ -1020,7 +1036,7 @@ public partial class MainWindow : Window
         if (BackButton.Visibility == Visibility.Visible) FadeTo(BackButton, true);
         UpdateClockPlacement();
         // 子页面时隐藏左上角天气，给返回箭头让位，避免重叠冲突
-        WeatherIconText.Visibility = page == "main" && _displayMode == 0
+        WeatherIconHost.Visibility = page == "main"
             ? Visibility.Visible : Visibility.Collapsed;
         WeatherCapsuleText.Visibility = page == "main" && _displayMode == 0 && !_lyricMode
             ? Visibility.Visible : Visibility.Collapsed;
@@ -1040,7 +1056,7 @@ public partial class MainWindow : Window
     private void UpdateClockPlacement()
     {
         // 详情页或紧凑时间胶囊：时间居中，避免错位/与返回箭头重叠
-        if ((_expanded && _page != "main") || (!_expanded && _displayMode == 1))
+        if (_expanded && _page != "main")
         {
             Grid.SetColumn(ClockText, 0);
             Grid.SetColumnSpan(ClockText, 4);
@@ -1094,9 +1110,14 @@ public partial class MainWindow : Window
             _islandHidden = false;
             _hoverSummoned = false;
             _hoverStart = DateTime.MaxValue;
+            var hadWarning = ActiveWarning is not null;
             SetExpanded(true);
-            // 小胶囊上有天气提醒时，点击直达天气详情页
-            if (_weather?.Warning is not null) ShowPage("weather");
+            // 小胶囊上有天气提醒时，点击直达天气详情页并关闭提醒（25：不常驻）
+            if (hadWarning)
+            {
+                _dismissedWarning = _weather!.Warning;
+                ShowPage("weather");
+            }
             return;
         }
         SetExpanded(false);
@@ -1167,14 +1188,13 @@ public partial class MainWindow : Window
         if (_expanded || _displayMode == 2) return;
         // 防重叠优先级：歌词 > 天气文字；歌词出现时天气文字淡出只留图标，不互相遮挡
         var wantLyric = _displayMode == 0 && _settings.Settings.LyricOnIsland &&
-                        _weather?.Warning is null &&
+                        ActiveWarning is null &&
                         _media is { IsPlaying: true } && !string.IsNullOrEmpty(_currentLyric);
         var lyricChanged = wantLyric != _lyricMode;
         _lyricMode = wantLyric;
 
         FadeTo(WeatherCapsuleText, !wantLyric && _displayMode != 1);
-        WeatherIconText.Visibility =
-            _displayMode == 1 ? Visibility.Collapsed : Visibility.Visible;
+        WeatherIconHost.Visibility = Visibility.Visible; // 29：最小胶囊也带天气图标
         CapsuleLyricText.Visibility = wantLyric ? Visibility.Visible : Visibility.Collapsed;
         if (wantLyric) CapsuleLyricText.Opacity = 1;
         InnerGrid.Margin = _displayMode == 1
@@ -1186,15 +1206,22 @@ public partial class MainWindow : Window
             CapsuleLyricText.Visibility = Visibility.Collapsed;
         }
         CapsuleLyricText.Text = wantLyric ? _currentLyric : "";
-        ClockText.Margin = new Thickness(wantLyric ? 8 : 14, 0, wantLyric ? 12 : 14, 0);
+        ClockText.Margin = _displayMode == 1
+            ? new Thickness(6, 0, 0, 0)
+            : new Thickness(wantLyric ? 8 : 14, 0, wantLyric ? 12 : 14, 0);
 
         // 小胶囊宽度按内容自适应：量出各段文字宽 + 间距，夹在合理范围
         double w, h, r, top;
-        if (_displayMode == 1) { w = CompactWidth; h = CompactHeight; r = 15; top = 8; }
+        if (_displayMode == 1)
+        {
+            // 时间 + 天气图标（29），宽度按时间文字自适应
+            w = 16 + 22 + 6 + MeasureTextWidth(ClockText.Text, 15, true) + 16;
+            h = CompactHeight; r = 15; top = 8;
+        }
         else
         {
             var content = 36 /*左右内边距*/
-                + MeasureTextWidth(WeatherIconText.Text, 16)
+                + 22
                 + (wantLyric ? 0 : 6 + MeasureTextWidth(WeatherCapsuleText.Text, 13, true))
                 + ClockText.Margin.Left + MeasureTextWidth(ClockText.Text, 15, true)
                 + ClockText.Margin.Right
@@ -1785,7 +1812,7 @@ public partial class MainWindow : Window
         var tips = new List<string>();
         if (_weather is not null)
         {
-            if (_weather.Warning is not null) tips.Add(_weather.Warning);
+            if (ActiveWarning is not null) tips.Add(ActiveWarning);
             else if (_weather.PrecipProbMax >= 50)
                 tips.Add($"今天降水概率 {_weather.PrecipProbMax}%，记得带伞");
             else if (_weather.Aqi is >= 151)
