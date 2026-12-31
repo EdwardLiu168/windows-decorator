@@ -236,7 +236,6 @@ public partial class MainWindow : Window
         CustomColorBox.Text = s.IslandColor;
         GreetingBox.Text = s.GreetingText;
         HoverExpandCheck.IsChecked = s.ExpandMode == "hover";
-        OffsetSlider.Value = s.IslandOffsetX;
         ScaleSlider.Value = s.IslandScale;
         ElasticitySlider.Value = s.Elasticity;
         LyricFontSlider.Value = s.LyricFontSize;
@@ -1008,12 +1007,24 @@ public partial class MainWindow : Window
         return card;
     }
 
-    private void RefreshResourcePage()
+    private bool _resourceRefreshing;
+    private async void RefreshResourcePage()
     {
-        var cpu = _systemMonitor.GetCpuPercent();
-        var (usedGb, totalGb, memPercent) = _systemMonitor.GetMemory();
-        var gpu = _processService.GetGpuPercent();
-        var (diskUsed, diskTotal, diskPercent) = _processService.GetStorage();
+        if (_resourceRefreshing) return;
+        _resourceRefreshing = true;
+        try
+        {
+        // 63：进程枚举/GPU计数放后台线程，页面先开动画不卡
+        var data = await Task.Run(() => (
+            Cpu: _systemMonitor.GetCpuPercent(),
+            Mem: _systemMonitor.GetMemory(),
+            Gpu: _processService.GetGpuPercent(),
+            Disk: _processService.GetStorage(),
+            Procs: _processService.TopProcesses(_sortByCpu)));
+        var cpu = data.Cpu;
+        var (usedGb, totalGb, memPercent) = data.Mem;
+        var gpu = data.Gpu;
+        var (diskUsed, diskTotal, diskPercent) = data.Disk;
 
         PushHistory("cpu", cpu); PushHistory("ram", memPercent);
         PushHistory("gpu", Math.Max(0, gpu)); PushHistory("disk", diskPercent);
@@ -1024,7 +1035,7 @@ public partial class MainWindow : Window
         UsageBarsPanel.Children.Add(UsageCard("存储", $"{diskPercent:0}%", "#FBBF24", "disk"));
 
         TopProcessesPanel.Children.Clear();
-        foreach (var p in _processService.TopProcesses(_sortByCpu))
+        foreach (var p in data.Procs)
         {
             var own = p.Name.Contains("WindowsDecorator");
             var grid = new Grid { Margin = new Thickness(10, 6, 10, 6) };
@@ -1047,6 +1058,9 @@ public partial class MainWindow : Window
                 Margin = new Thickness(0, 2, 0, 2), Child = grid,
             });
         }
+        }
+        catch { }
+        finally { _resourceRefreshing = false; }
     }
 
     private static Grid UsageBar(string label, double percent, string value, string color)
@@ -1222,7 +1236,7 @@ public partial class MainWindow : Window
             }
             return;
         }
-        SetExpanded(false);
+        // 58：展开时点岛内空白不做任何事，收起只靠点岛外/快捷键/悬停离开
     }
 
     private void SetExpanded(bool expanded)
@@ -1375,6 +1389,7 @@ public partial class MainWindow : Window
                             _media?.AppName == session.AppName);
             var chip = new Button
             {
+                Style = (Style)Resources["PillButton"],
                 Content = session.AppName + (session.IsPlaying ? " ♪" : ""),
                 Margin = new Thickness(0, 0, 8, 0),
                 Padding = new Thickness(12, 4, 12, 4),
@@ -1558,9 +1573,15 @@ public partial class MainWindow : Window
         // 42：欠阻尼弹簧，轻微过冲回弹（岛仔式弹性）；弹性可在设置调
         const double stiffness = 215;
         var damping = 29 - 15 * Math.Clamp(_settings.Settings.Elasticity, 0, 1);
-        var force = stiffness * (1 - _springX) - damping * _springV;
-        _springV += force * dt;
-        _springX += _springV * dt;
+        // 64：子步积分（每步≤1/240s），高弹性+高刷下弹簧不发散、末态稳定
+        var steps = Math.Max(1, (int)Math.Ceiling(dt / (1.0 / 240)));
+        var h = dt / steps;
+        for (var i = 0; i < steps; i++)
+        {
+            var force = stiffness * (1 - _springX) - damping * _springV;
+            _springV += force * h;
+            _springX += _springV * h;
+        }
         // 46/48：高弹性过冲夹紧，尺寸永不为负/消失；超时强制收尾
         var p = Math.Clamp(_springX, -0.06, 1.10);
         var t = Math.Clamp(p, 0, 1);
@@ -1919,7 +1940,6 @@ public partial class MainWindow : Window
         {
             Capsule.ReleaseMouseCapture();
             _draggingIsland = false;
-            OffsetSlider.Value = _settings.Settings.IslandOffsetX;
             _settings.Save();
         }
     }
@@ -2022,7 +2042,9 @@ public partial class MainWindow : Window
 
     private void SortButton_Click(object sender, RoutedEventArgs e)
     {
-        SortPopup.IsOpen = true;
+        if (SortPopupCard.Visibility == Visibility.Visible)
+        { SortPopupCard.Visibility = Visibility.Collapsed; return; }
+        SortPopupCard.Visibility = Visibility.Visible;
         // 47：弹层弹簧弹出（过冲回稳），与岛弹性一致
         SortPopupScale.BeginAnimation(ScaleTransform.ScaleXProperty,
             new DoubleAnimation(0.7, 1, TimeSpan.FromMilliseconds(320))
@@ -2034,9 +2056,9 @@ public partial class MainWindow : Window
             new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
     }
     private void SortCpu_Click(object sender, RoutedEventArgs e)
-    { _sortByCpu = true; SortPopup.IsOpen = false; RefreshResourcePage(); }
+    { _sortByCpu = true; SortPopupCard.Visibility = Visibility.Collapsed; RefreshResourcePage(); }
     private void SortMem_Click(object sender, RoutedEventArgs e)
-    { _sortByCpu = false; SortPopup.IsOpen = false; RefreshResourcePage(); }
+    { _sortByCpu = false; SortPopupCard.Visibility = Visibility.Collapsed; RefreshResourcePage(); }
 
     private void PositionIsland()
     {
@@ -2180,14 +2202,39 @@ public partial class MainWindow : Window
         var accent = _settings.Settings.AccentFollow && _settings.Settings.AlbumColor
             ? _albumAccent
             : (Color)ColorConverter.ConvertFromString(_settings.Settings.ManualAccent);
+        accent = EnsureAccentContrast(accent);
         if (Resources["AccentBrush"] is SolidColorBrush brush && !brush.IsFrozen)
             brush.Color = accent;
         else
             Resources["AccentBrush"] = new SolidColorBrush(accent);
         GreetingText.Foreground = new SolidColorBrush(accent);
         MusicNoteText.Foreground = new SolidColorBrush(accent);
-        if (_settings.Settings.LyricOnIsland)
-            LyricToggleButton.Foreground = new SolidColorBrush(accent);
+        // 62：词按钮开=强调色药丸底+白字加粗，关=透明底+灰字，不只靠颜色区分
+        var lyricOn = _settings.Settings.LyricOnIsland;
+        LyricToggleButton.Background = lyricOn
+            ? new SolidColorBrush(accent) : Brushes.Transparent;
+        LyricToggleButton.Foreground = lyricOn
+            ? Brushes.White : new SolidColorBrush(Color.FromRgb(0x99,0x99,0x99));
+        LyricToggleButton.FontWeight = lyricOn ? FontWeights.Bold : FontWeights.Normal;
+    }
+
+    // 57：强调色保底对比度——太淡就加深饱和，开关轨道/滑杆永远可辨
+    private static Color EnsureAccentContrast(Color c)
+    {
+        double r=c.R/255.0,g=c.G/255.0,b=c.B/255.0;
+        var max=Math.Max(r,Math.Max(g,b)); var min=Math.Min(r,Math.Min(g,b));
+        var l=(max+min)/2; var d=max-min;
+        var sat=d<0.001?0:(l>0.5?d/(2-max-min):d/(max+min));
+        var hue=0.0;
+        if(d>0.001){ if(max==r) hue=((g-b)/d+(g<b?6:0))*60; else if(max==g) hue=((b-r)/d+2)*60; else hue=((r-g)/d+4)*60; }
+        sat=Math.Clamp(Math.Max(sat,0.55),0,1);
+        l=Math.Clamp(l,0.38,0.58);
+        var chroma=(1-Math.Abs(2*l-1))*sat; var xx=chroma*(1-Math.Abs(hue/60%2-1)); var m=l-chroma/2;
+        double rr=0,gg=0,bb=0;
+        if(hue<60){rr=chroma;gg=xx;}else if(hue<120){rr=xx;gg=chroma;}
+        else if(hue<180){gg=chroma;bb=xx;}else if(hue<240){gg=xx;bb=chroma;}
+        else if(hue<300){rr=xx;bb=chroma;}else{rr=chroma;bb=xx;}
+        return Color.FromRgb((byte)((rr+m)*255),(byte)((gg+m)*255),(byte)((bb+m)*255));
     }
 
     private void UpdatePaletteEnabled()
@@ -2225,8 +2272,12 @@ public partial class MainWindow : Window
             text.FontWeight == FontWeights.SemiBold);
         var overflow = width - available + 6;
         if (overflow <= 4) { text.Text = value; return; }
-        if (loop) overflow = width + MeasureTextWidth("    ", text.FontSize,
-            text.FontWeight == FontWeights.SemiBold);
+        if (loop)
+        {
+            // 56：按双份文本实测宽度的一半滚动，尾接首严丝合缝无跳变
+            text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            overflow = text.DesiredSize.Width / 2;
+        }
         var total = Math.Max(1.2, durationSeconds);
         var frames = new DoubleAnimationUsingKeyFrames
         {
@@ -2261,14 +2312,6 @@ public partial class MainWindow : Window
         UpdateCapsuleLayout(animate: true);
     }
 
-    private void OffsetSlider_Changed(object sender,
-        RoutedPropertyChangedEventArgs<double> e)
-    {
-        if (!IsLoaded) return;
-        _settings.Settings.IslandOffsetX = e.NewValue;
-        PositionIsland();
-        _settings.Save();
-    }
 
     private void ScaleSlider_Changed(object sender,
         RoutedPropertyChangedEventArgs<double> e)
@@ -2322,6 +2365,7 @@ public partial class MainWindow : Window
             var name = city;
             var chip = new Button
             {
+                Style = (Style)Resources["PillButton"],
                 Content = name, Padding = new Thickness(10, 4, 10, 4),
                 Margin = new Thickness(0, 0, 6, 6), Background = Brush("#2EFFFFFF"),
                 Foreground = Brush("White"), BorderThickness = new Thickness(0),
@@ -2388,6 +2432,7 @@ public partial class MainWindow : Window
                     ? name : $"{name} · {admin}";
                 var btn = new Button
                 {
+                    Style = (Style)Resources["PillButton"],
                     Content = label, Padding = new Thickness(10, 7, 10, 7),
                     Background = Brush("#1AFFFFFF"), Foreground = Brush("White"),
                     BorderThickness = new Thickness(0), Cursor = Cursors.Hand,

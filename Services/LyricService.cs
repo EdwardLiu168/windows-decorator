@@ -183,7 +183,7 @@ public sealed class LyricService
         {
             var matches = Regex.Matches(line, @"\[(\d+):(\d+)(?:\.(\d+))?\]");
             if (matches.Count == 0) continue;
-            var text = Regex.Replace(line, @"\[[^\]]*\]", "").Trim();
+            var text = ToSimplified(Regex.Replace(line, @"\[[^\]]*\]", "").Trim());
             if (text.Length == 0) continue;
             if (Regex.IsMatch(text, @"^(词|曲|编曲|制作人|混音|母带|录音|和声|吉他|贝斯|鼓|弦乐|OP|SP)[：:]"))
                 continue;
@@ -197,5 +197,28 @@ public sealed class LyricService
             }
         }
         return result.OrderBy(x => x.Item1).ToList();
+    }
+
+    // 65：繁体→简体（Windows 系统转换，三源歌词统一简体显示）
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet =
+        System.Runtime.InteropServices.CharSet.Unicode)]
+    private static extern int LCMapStringEx(string locale, uint flags,
+        string src, int srcLen, System.Text.StringBuilder? dst, int dstLen,
+        IntPtr version, IntPtr reserved, IntPtr sortHandle);
+
+    private static string ToSimplified(string text)
+    {
+        try
+        {
+            const uint LCMAP_SIMPLIFIED_CHINESE = 0x02000000;
+            var len = LCMapStringEx("zh-CN", LCMAP_SIMPLIFIED_CHINESE,
+                text, text.Length, null, 0, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            if (len <= 0) return text;
+            var sb = new System.Text.StringBuilder(len);
+            LCMapStringEx("zh-CN", LCMAP_SIMPLIFIED_CHINESE,
+                text, text.Length, sb, len, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+            return sb.ToString();
+        }
+        catch { return text; }
     }
 }
