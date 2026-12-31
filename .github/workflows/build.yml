@@ -30,7 +30,7 @@ jobs:
           -p:PublishSingleFile=true
           -p:IncludeNativeLibrariesForSelfExtract=true
           -o publish
-          env:
+        env:
             QC_METEO_TOKEN: ${{ secrets.QC_METEO_TOKEN }}
           
 
