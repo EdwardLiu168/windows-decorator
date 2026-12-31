@@ -975,17 +975,20 @@ impl eframe::App for App {
             mix(self.bg_current.g(), bg_target.g()),
             mix(self.bg_current.b(), bg_target.b()));
 
-        // 弹簧积分（子步 ≤1/240s，第 64 条）。参数与 C# 逐字一致：
-        // 刚度 215，阻尼 29-15*弹性（默认 0.65→19.25，ζ≈0.66，过冲约 6.5% 果冻回弹）。
+        // 弹簧积分（子步 ≤1/480s，第 64 条）。全区间丝滑映射（默认 0.65 与 C# 手感一致）：
+        // 刚度 260→190、阻尼比 ζ 0.95→0.45 随弹性插值，阻尼=2ζ√k。
+        // 旧映射低弹性 ζ≈0.99 临界阻尼拖尾发涩、高弹性过冲被 1.10 夹平峰顶发顿；
+        // 新映射低弹性快收不拖、高弹性过冲放开到 1.18 峰顶圆润。
         // 帧时用 egui stable_dt：静止 50ms 刷新后点击，旧版 dt=50ms 一帧跳完
         // 前 50ms 行程（起步瞬移、无果冻）；stable_dt 在没请求重绘时用预测帧时，
         // 动画中则为真实 vsync 间隔（240Hz≈4.2ms），满帧顺滑。
         let target = if self.expanded { 1.0 } else { 0.0 };
-        let stiffness = 215.0f32;
-        let damping = 29.0 - 15.0 * self.s.elasticity.clamp(0.0, 1.0);
+        let e = self.s.elasticity.clamp(0.0, 1.0);
+        let stiffness = 260.0 - 70.0 * e;
+        let damping = 2.0 * (0.95 - 0.47 * e) * stiffness.sqrt();
         let mut remain = ctx.input(|i| i.stable_dt).clamp(0.0005, 1.0 / 30.0);
         while remain > 0.0 {
-            let h = remain.min(1.0 / 240.0);
+            let h = remain.min(1.0 / 480.0);
             let force = stiffness * (target - self.spring_p) - damping * self.spring_v;
             self.spring_v += force * h;
             self.spring_p += self.spring_v * h;
@@ -1031,7 +1034,7 @@ impl eframe::App for App {
         }
         let view_w = WIN_W / scale;
         let view_h = WIN_H / scale;
-        let p = self.spring_p.clamp(-0.06, 1.10); // 过冲夹紧（第 46 条）
+        let p = self.spring_p.clamp(-0.08, 1.18); // 过冲夹紧（46 条）：放开峰顶不夹平，窗内仍容得下
         // 显示模式（第 29 条）：真全屏隐藏（热键召唤可覆盖），最大化紧凑胶囊。
         // 100ms 缓存（C# 150ms 定时器同理）：240Hz 下每帧 Win32 查询白吃帧预算
         let mode = match self.mode_cache {
