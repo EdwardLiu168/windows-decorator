@@ -31,6 +31,7 @@ pub mod imp {
     pub fn autostart_get() -> bool { false }
     pub fn autostart_set(_on: bool) {}
     pub fn hotkey_start(_mods: u32, _vk: u32, _tx: Sender<()>) -> Result<u32, String> { Err("非 Windows".into()) }
+    pub fn volume_watch_start(_tx: Sender<f32>) {}
     pub fn hotkey_stop(_tid: u32) {}
 }
 
@@ -119,6 +120,44 @@ pub mod imp {
                 let _ = ev.SetMasterVolumeLevelScalar(v.clamp(0.0, 1.0), std::ptr::null());
             }
         }
+    }
+
+
+    // ---------- 音量事件驱动实时同步（第 18 条，对照 C# RegisterControlChangeNotify） ----------
+    #[windows::core::implement(IAudioEndpointVolumeCallback)]
+    struct VolumeCallback {
+        tx: std::sync::Mutex<Sender<f32>>,
+    }
+    impl IAudioEndpointVolumeCallback_Impl for VolumeCallback_Impl {
+        fn OnNotify(&self, pnotify: *mut AUDIO_VOLUME_NOTIFICATION_DATA)
+            -> windows::core::Result<()>
+        {
+            if !pnotify.is_null() {
+                let v = unsafe { (*pnotify).fMasterVolume };
+                if let Ok(tx) = self.tx.lock() { let _ = tx.send(v.clamp(0.0, 1.0)); }
+            }
+            Ok(())
+        }
+    }
+    /// 注册音量变化回调，键盘/系统改音量立刻推送（旧版 200ms 轮询+重建枚举器有延迟）。
+    /// 回调对象与 endpoint 泄漏保活（进程生命周期，与 C# 持有 callback 同理）。
+    pub fn volume_watch_start(tx: Sender<f32>) {
+        std::thread::spawn(move || unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let Some(ev) = endpoint_volume() else {
+                eprintln!("[volume] endpoint unavailable, event watch off");
+                return;
+            };
+            let cb: IAudioEndpointVolumeCallback =
+                VolumeCallback { tx: std::sync::Mutex::new(tx) }.into();
+            if let Err(e) = ev.RegisterControlChangeNotify(&cb) {
+                eprintln!("[volume] RegisterControlChangeNotify failed: {e:?}");
+                return;
+            }
+            std::mem::forget(cb);
+            std::mem::forget(ev);
+            loop { std::thread::sleep(std::time::Duration::from_secs(3600)); }
+        });
     }
 
     // ---------- 亮度：WMI 笔记本路径（第 17 条，C# 同接口） ----------

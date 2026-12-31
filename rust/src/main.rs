@@ -76,6 +76,7 @@ struct App {
     album_raw: Option<(f32, f32, f32)>,
     selected_music: std::sync::Arc<std::sync::Mutex<String>>,
     vol_at: Option<Instant>,
+    vol_rx: Receiver<f32>,
     bright_rx: Receiver<Option<f32>>,
     bright_set_tx: std::sync::mpsc::Sender<f32>,
     brightness_known: bool,
@@ -319,7 +320,10 @@ impl App {
         };
         #[cfg(not(windows))]
         let tray_ids = (String::new(), String::new(), String::new());
+        let (vol_tx, vol_rx) = channel::<f32>();
+        system::volume_watch_start(vol_tx);
         Self {
+            vol_rx,
             hex_input: s.island_color.clone(),
             expanded: !s.first_run_done, // 首次引导启动自动展开（第 37 条）
             s,
@@ -826,8 +830,12 @@ impl eframe::App for App {
                 self.summoned = true; self.set_expanded(true);
             }
         }
-        // 音量实时同步（第 18 条）：200ms 轮询系统值，键盘改动立刻跟随
-        if self.vol_at.map(|t| t.elapsed() > Duration::from_millis(200)).unwrap_or(true) {
+        // 音量实时同步（第 18 条）：CoreAudio 事件回调推送，键盘改动立刻跟随；
+        // 2s 慢轮询仅兜底（默认设备切换等事件丢失场景）
+        while let Ok(v) = self.vol_rx.try_recv() {
+            if (v - self.s.volume).abs() > 0.001 { self.s.volume = v; }
+        }
+        if self.vol_at.map(|t| t.elapsed() > Duration::from_secs(2)).unwrap_or(true) {
             self.vol_at = Some(now);
             if let Some(v) = system::volume_get() {
                 if (v - self.s.volume).abs() > 0.005 { self.s.volume = v; }
@@ -1034,22 +1042,60 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.set_min_size(vec2(view_w, view_h));
                 let painter = ui.painter().clone();
-                // 岛体：半透明底 + 简单 1px 边（第 16 条无色散）+ 顶部高光
-                painter.rect_filled(island, Rounding::same((radius) as u8), self.island_bg());
-                // 高光渐变层（C# HighlightBorder）：顶部白 0.35 → 透明，条带近似
+                // 岛体（液态玻璃质感对照 C#）：开=纵向渐变（顶部白光 0x66 →
+                // 45% 岛色 → 底部加深岛色）+ 镜面高光 + 1px 亮边；关=纯色。
+                // 真折射 C# 版已放弃（卡顿/矩形雾），此处恢复 C# 同款渐变质感。
                 if self.s.liquid_glass {
-                    for i in 0..14 {
-                        let t = i as f32 / 14.0;
-                        let a = (0.35 * (1.0 - t) * 255.0) as u8;
-                        let y0 = island.min.y + 1.0 + t * island.height() * 0.45;
-                        let inset = if y0 - island.min.y < radius {
-                            radius - (radius * radius - (radius - (y0 - island.min.y)).powi(2)).max(0.0).sqrt()
+                    let base = self.bg_current;
+                    let op = self.s.island_opacity;
+                    let mixc = |a: Color32, b: Color32, t: f32, alpha: f32| {
+                        Color32::from_rgba_unmultiplied(
+                            (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t) as u8,
+                            (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t) as u8,
+                            (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t) as u8,
+                            (alpha.clamp(0.0, 1.0) * 255.0) as u8)
+                    };
+                    let top = mixc(base, Color32::WHITE, 0.38, op);
+                    let mid = mixc(base, Color32::WHITE, 0.06, op);
+                    let bot = mixc(base, Color32::BLACK, 0.22, op);
+                    let strips = 28;
+                    for i in 0..strips {
+                        let t0 = i as f32 / strips as f32;
+                        let col = if t0 < 0.45 {
+                            mixc(top, mid, t0 / 0.45, op)
+                        } else {
+                            mixc(mid, bot, (t0 - 0.45) / 0.55, op)
+                        };
+                        let y0 = island.min.y + t0 * island.height();
+                        let y1 = island.min.y + (i + 1) as f32 / strips as f32 * island.height() + 1.0;
+                        let inset = |y: f32| {
+                            let d = (y - island.min.y).min(island.max.y - y);
+                            if d < radius {
+                                radius - (radius * radius - (radius - d).powi(2)).max(0.0).sqrt()
+                            } else { 0.0 }
+                        };
+                        let ins = inset(y0).max(inset(y1.min(island.max.y)));
+                        painter.rect_filled(
+                            Rect::from_min_max(pos2(island.min.x + ins, y0),
+                                               pos2(island.max.x - ins, y1.min(island.max.y))),
+                            Rounding::ZERO, col);
+                    }
+                    // 顶部镜面高光带（C# HighlightBorder 顶部白 0.35 渐隐）
+                    for i in 0..10 {
+                        let t = i as f32 / 10.0;
+                        let a = (0.30 * (1.0 - t) * (1.0 - t) * 255.0) as u8;
+                        let y0 = island.min.y + 1.0 + t * island.height() * 0.38;
+                        let d = y0 - island.min.y;
+                        let ins = if d < radius {
+                            radius - (radius * radius - (radius - d).powi(2)).max(0.0).sqrt()
                         } else { 1.0 };
                         painter.rect_filled(
-                            Rect::from_min_max(pos2(island.min.x + inset, y0),
-                                               pos2(island.max.x - inset, y0 + island.height() * 0.45 / 14.0 + 1.0)),
+                            Rect::from_min_max(pos2(island.min.x + ins, y0),
+                                               pos2(island.max.x - ins, y0 + island.height() * 0.38 / 10.0 + 1.0)),
                             Rounding::ZERO, Color32::from_rgba_unmultiplied(255, 255, 255, a));
                     }
+                } else {
+                    painter.rect_filled(island, Rounding::same((radius) as u8), self.island_bg());
                 }
                 painter.rect_stroke(island, Rounding::same((radius) as u8),
                     Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 64)), egui::StrokeKind::Inside);
