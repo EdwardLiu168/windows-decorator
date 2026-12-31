@@ -95,6 +95,12 @@ struct App {
     title_since: f64,
     cpu_at: Option<Instant>,
     capsule_press: Option<(Pos2, Instant)>,
+    // 果冻动画：动画期间冻结起止尺寸（C# AnimateTo 捕获 from/to 同理），
+    // 歌词/页面中途变宽不许把正在跑的弹簧几何拽跳
+    anim_capsule_w: Option<f32>,
+    anim_exp_h: Option<f32>,
+    power_cache: Option<(bool, u8, Instant)>,
+    mode_cache: Option<(system::DisplayMode, Instant)>,
 }
 
 fn hex_color(hex: &str) -> Color32 {
@@ -357,6 +363,10 @@ impl App {
             title_since: 0.0,
             cpu_at: None,
             capsule_press: None,
+            anim_capsule_w: None,
+            anim_exp_h: None,
+            power_cache: None,
+            mode_cache: None,
         }
     }
 
@@ -415,9 +425,20 @@ impl App {
         self.weather_fetched = Some(Instant::now());
     }
 
+    /// 25/39：看过即关闭——持久化按天，同一条不再上胶囊；
+    /// 新预警（文案不同）仍会上。旧版 session 布尔会把新预警也吞掉，已弃用。
+    fn dismiss_warning(&mut self) {
+        if let Some(w) = self.warning_active() {
+            let d = calendar::now_local();
+            self.s.dismissed_warning = w;
+            self.s.dismissed_warning_date = format!("{}-{}-{}", d.year, d.month, d.day);
+            self.s.save();
+            self.warning_dismissed_session = true;
+        }
+    }
+
     fn warning_active(&self) -> Option<String> {
         let w = self.weather.as_ref()?.warning.clone()?;
-        if self.warning_dismissed_session { return None; }
         // 第 39 条：同一条只上一次（按天持久化）
         let today = {
             let d = calendar::now_local();
@@ -430,10 +451,25 @@ impl App {
         Some(w)
     }
 
+    /// 电源状态 120ms 缓存：240Hz 下每帧多次 GetSystemPowerStatus 白吃帧预算；
+    /// 插拔通知延迟 ≤120ms（C# 150ms 定时器同级）
+    fn power_cached(&mut self) -> Option<(bool, u8)> {
+        if let Some((ac, pct, at)) = self.power_cache {
+            if at.elapsed() < Duration::from_millis(120) {
+                return Some((ac, pct));
+            }
+        }
+        let v = power_status()?;
+        self.power_cache = Some((v.0, v.1, Instant::now()));
+        Some(v)
+    }
+
     fn set_expanded(&mut self, on: bool) {
         if on && !self.expanded { self.title_key.clear(); } // 展开从歌名头停起
         self.expanded = on;
-        if !on { self.page = Page::Main; self.sort_open = false; }
+        // 收起不立刻切回主页：详情页高度 432 若瞬间变主页 360，果冻起跳就跳一截；
+        // 等弹簧落稳再复位（见 update 落稳处），与 C# 收起保留当前页一致
+        if !on { self.sort_open = false; }
     }
 
     fn main_height(&self) -> f32 {
@@ -853,7 +889,7 @@ impl eframe::App for App {
         if need_weather && self.weather_rx.is_none() { self.fetch_weather(); }
 
         // 插拔通知（第 82/84 条）：AC 状态变化推小岛，3.5 秒消失
-        if let Some((ac, pct)) = power_status() {
+        if let Some((ac, pct)) = self.power_cached() {
             if let Some(prev) = self.power_ac {
                 if prev != ac {
                     self.power_notice = Some((
@@ -878,8 +914,15 @@ impl eframe::App for App {
                 self.album_accent = None;
             }
         } else {
-            let hash = self.media.cover.iter().fold(1469598103934665603u64,
-                |h, b| (h ^ *b as u64).wrapping_mul(1099511628211));
+            // 采样 hash（头/中/尾各 2KB + 长度）：旧版每帧全量 fold 整张封面，
+            // 240Hz 下白吃帧预算；同封面采样恒定，切歌必变
+            let cov = &self.media.cover;
+            let mut hash = 1469598103934665603u64 ^ (cov.len() as u64).wrapping_mul(1099511628211);
+            for seg in [0usize, cov.len() / 2, cov.len().saturating_sub(2048)] {
+                for b in cov.iter().skip(seg).take(2048) {
+                    hash = (hash ^ *b as u64).wrapping_mul(1099511628211);
+                }
+            }
             if hash != self.cover_hash {
                 match image::load_from_memory(&self.media.cover) {
                     Ok(img) => {
@@ -915,11 +958,15 @@ impl eframe::App for App {
             mix(self.bg_current.g(), bg_target.g()),
             mix(self.bg_current.b(), bg_target.b()));
 
-        // 弹簧积分（子步 ≤1/240s，第 64 条）
+        // 弹簧积分（子步 ≤1/240s，第 64 条）。参数与 C# 逐字一致：
+        // 刚度 215，阻尼 29-15*弹性（默认 0.65→19.25，ζ≈0.66，过冲约 6.5% 果冻回弹）。
+        // 帧时用 egui stable_dt：静止 50ms 刷新后点击，旧版 dt=50ms 一帧跳完
+        // 前 50ms 行程（起步瞬移、无果冻）；stable_dt 在没请求重绘时用预测帧时，
+        // 动画中则为真实 vsync 间隔（240Hz≈4.2ms），满帧顺滑。
         let target = if self.expanded { 1.0 } else { 0.0 };
         let stiffness = 215.0f32;
         let damping = 29.0 - 15.0 * self.s.elasticity.clamp(0.0, 1.0);
-        let mut remain = dt;
+        let mut remain = ctx.input(|i| i.stable_dt).clamp(0.0005, 1.0 / 30.0);
         while remain > 0.0 {
             let h = remain.min(1.0 / 240.0);
             let force = stiffness * (target - self.spring_p) - damping * self.spring_v;
@@ -930,7 +977,7 @@ impl eframe::App for App {
         if !self.spring_p.is_finite() || !self.spring_v.is_finite() {
             self.spring_p = target; self.spring_v = 0.0; // 状态机自愈，永不消失
         }
-        if (self.spring_p - target).abs() < 0.001 && self.spring_v.abs() < 0.01 {
+        if (self.spring_p - target).abs() < 0.002 && self.spring_v.abs() < 0.03 {
             self.spring_p = target;
             self.spring_v = 0.0;
         }
@@ -942,6 +989,14 @@ impl eframe::App for App {
             }
         } else { self.expand_started = None; }
         let animating = self.spring_p != target;
+        if !animating && !self.expanded && self.page != Page::Main {
+            self.page = Page::Main; // 收起落稳后复位主页，下次展开从主页起
+        }
+        // 25/39：天气页已打开=预警已看过，关闭之（胶囊不再常驻；
+        // 天气页内横幅读原始 warning，仍可见）
+        if self.expanded && self.page == Page::Weather {
+            self.dismiss_warning();
+        }
         // 满帧动画；静止 50ms 刷新（胶囊图标动画/托盘/穿透判定，第 53 条）
         if animating || self.media.playing || self.power_notice.is_some() {
             ctx.request_repaint();
@@ -960,20 +1015,46 @@ impl eframe::App for App {
         let view_w = WIN_W / scale;
         let view_h = WIN_H / scale;
         let p = self.spring_p.clamp(-0.06, 1.10); // 过冲夹紧（第 46 条）
-        // 显示模式（第 29 条）：真全屏隐藏（热键召唤可覆盖），最大化紧凑胶囊
-        let mode = system::display_mode();
+        // 显示模式（第 29 条）：真全屏隐藏（热键召唤可覆盖），最大化紧凑胶囊。
+        // 100ms 缓存（C# 150ms 定时器同理）：240Hz 下每帧 Win32 查询白吃帧预算
+        let mode = match self.mode_cache {
+            Some((m, at)) if at.elapsed() < Duration::from_millis(100) => m,
+            _ => {
+                let m = system::display_mode();
+                self.mode_cache = Some((m, now));
+                m
+            }
+        };
         let fullscreen_hidden = mode == system::DisplayMode::Fullscreen
             && !(self.summoned && self.s.hotkey_overrides_fullscreen);
         let compact = mode == system::DisplayMode::Maximized && !self.expanded && !self.summoned;
-        let capsule_w = if compact { 150.0 } else { self.capsule_width(ctx) };
-        let exp_h = if self.page == Page::Main { self.main_height() } else { DETAIL_H };
-        let w = capsule_w + (EXPANDED_W - capsule_w) * p;
-        let h = (CAPSULE_H + (exp_h - CAPSULE_H) * p).max(CAPSULE_H * 0.9);
+        // 动画期间冻结起止尺寸（C# AnimateTo 捕获 from/to）：歌词换行/页面
+        // 高度中途变化不许拽跳正在跑的果冻；落稳后释放，下一动画重新捕获
+        if animating {
+            if self.anim_capsule_w.is_none() {
+                self.anim_capsule_w = Some(if compact { 150.0 } else { self.capsule_width(ctx) });
+                self.anim_exp_h = Some(if self.page == Page::Main { self.main_height() } else { DETAIL_H });
+            }
+        } else {
+            self.anim_capsule_w = None;
+            self.anim_exp_h = None;
+        }
+        let capsule_w = self.anim_capsule_w
+            .unwrap_or_else(|| if compact { 150.0 } else { self.capsule_width(ctx) });
+        let exp_h = self.anim_exp_h
+            .unwrap_or_else(|| if self.page == Page::Main { self.main_height() } else { DETAIL_H });
+        // 宽/高/圆角/顶距全部随弹簧 p（含过冲）插值，与 C# OnRenderingFrame 一致：
+        // 顶距胶囊 12 → 大岛 8，展开时整岛微微上浮，果冻感一半来自这里
+        let w = (capsule_w + (EXPANDED_W - capsule_w) * p).max(60.0);
+        let mut h = (CAPSULE_H + (exp_h - CAPSULE_H) * p).max(28.0);
+        // 88：收起态过冲不许矮过胶囊高，否则内容下半截被裁
+        if !self.expanded { h = h.max(CAPSULE_H); }
+        let top = 12.0 + (8.0 - 12.0) * p;
         // 偏移夹紧不许出窗被裁（第 31/46 条）
         let max_off = ((view_w - w) / 2.0 - 4.0).max(0.0);
         let cx = view_w / 2.0 + self.s.island_offset_x.clamp(-max_off, max_off);
-        let island = Rect::from_min_size(pos2(cx - w / 2.0, 12.0), vec2(w, h));
-        let radius = 24.0 + (36.0 - 24.0) * p;
+        let island = Rect::from_min_size(pos2(cx - w / 2.0, top), vec2(w, h));
+        let radius = (24.0 + (36.0 - 24.0) * p).max(0.0);
         // 全局光标（物理像素→窗口逻辑坐标）：穿透/悬停召唤/点岛外都靠它
         let ppp = ctx.pixels_per_point();
         let outer = ctx.input(|i| i.viewport().outer_rect);
@@ -1038,7 +1119,16 @@ impl eframe::App for App {
                     && press_at.elapsed() < Duration::from_millis(600)
                     && self.s.expand_mode != "hover" {
                     self.summoned = false;
-                    self.set_expanded(true);
+                    // 25/39：胶囊有预警时点击直达天气页并关闭预警。
+                    // 必须在这里判——全局兜底先于 Area 点击处理展开，
+                    // 旧版只在 Area 里关预警，展开后 !expanded 不成立，永远关不掉
+                    if self.warning_active().is_some() {
+                        self.dismiss_warning();
+                        self.set_expanded(true);
+                        self.page = Page::Weather;
+                    } else {
+                        self.set_expanded(true);
+                    }
                 }
             }
         }
@@ -1105,9 +1195,9 @@ impl eframe::App for App {
                             Rounding::ZERO, Color32::from_rgba_unmultiplied(255, 255, 255, a));
                     }
                 } else {
-                    painter.rect_filled(island, Rounding::same((radius) as u8), self.island_bg());
+                    painter.rect_filled(island, Rounding::same(radius.round() as u8), self.island_bg());
                 }
-                painter.rect_stroke(island, Rounding::same((radius) as u8),
+                painter.rect_stroke(island, Rounding::same(radius.round() as u8),
                     Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 64)), egui::StrokeKind::Inside);
 
                 let resp = ui.interact(island, egui::Id::new("island-body"),
@@ -1154,13 +1244,7 @@ impl eframe::App for App {
                         if island.contains(pp) {
                             if !self.expanded && self.drag_moved <= 6.0 {
                                 if self.warning_active().is_some() {
-                                    let warn = self.warning_active().unwrap_or_default();
-                                    let d = calendar::now_local();
-                                    self.s.dismissed_warning = warn;
-                                    self.s.dismissed_warning_date =
-                                        format!("{}-{}-{}", d.year, d.month, d.day);
-                                    self.s.save();
-                                    self.warning_dismissed_session = true;
+                                    self.dismiss_warning();
                                     self.set_expanded(true);
                                     self.page = Page::Weather;
                                 } else if self.s.expand_mode == "click" {
@@ -1181,20 +1265,41 @@ impl eframe::App for App {
                 }
 
                 // 内容：展开程度决定画胶囊还是大岛（过渡中交叉淡入淡出）
-                let content = Rect::from_min_max(island.min + vec2(18.0, 11.0), island.max - vec2(18.0, 11.0));
                 if compact {
                     self.draw_compact(ui, island);
                 } else {
-                    // 交叉淡入淡出（第 42 条）：胶囊 p 0.45..0.65 淡出，大岛 0.35..0.6 淡入
-                    if p < 0.65 {
-                        ui.painter().clone().set_opacity(((0.65 - p) / 0.2).clamp(0.0, 1.0));
+                    // 交叉淡入淡出 + 内容缩放，公式与 C# OnRenderingFrame 一致：
+                    // contentP=clamp((t-0.1)/0.9)，大岛透明度展开=contentP/收起=1-contentP，
+                    // 内容 0.96→1.0 EaseOutCubic、原点顶部中心。
+                    // 旧版对 painter 克隆 set_opacity 后丢弃，淡入从未生效，内容硬切。
+                    let t = p.clamp(0.0, 1.0);
+                    let content_p = ((t - 0.1) / 0.9).clamp(0.0, 1.0);
+                    let ease = 1.0 - (1.0 - content_p).powi(3);
+                    let (exp_alpha, scale) = if self.expanded {
+                        (content_p, 0.96 + 0.04 * ease)
+                    } else {
+                        (1.0 - content_p, 1.0 - 0.04 * ease)
+                    };
+                    let cap_alpha = ((0.45 - p) / 0.35).clamp(0.0, 1.0);
+                    if cap_alpha > 0.0 {
+                        ui.set_opacity(cap_alpha);
                         self.draw_capsule(ui, island, time);
-                        ui.painter().clone().set_opacity(1.0);
+                        ui.set_opacity(1.0);
                     }
-                    if p > 0.35 {
-                        ui.painter().clone().set_opacity(((p - 0.35) / 0.25).clamp(0.0, 1.0));
+                    if exp_alpha > 0.0 && (self.expanded || p > 0.02) {
+                        // 内容按最终尺寸布局（C# BitmapCache 固定布局同理），
+                        // 不随中间岛宽每帧重排挤压；岛体圆角区裁剪，展开像揭开
+                        let fw = (EXPANDED_W - 36.0) * scale;
+                        let fh = (exp_h - 22.0) * scale;
+                        let content = Rect::from_min_size(
+                            pos2(island.center().x - fw / 2.0, island.min.y + 11.0),
+                            vec2(fw, fh));
+                        let prev_clip = ui.clip_rect();
+                        ui.set_clip_rect(island);
+                        ui.set_opacity(exp_alpha);
                         self.draw_expanded(ui, content, time);
-                        ui.painter().clone().set_opacity(1.0);
+                        ui.set_opacity(1.0);
+                        ui.set_clip_rect(prev_clip);
                     }
                 }
 
@@ -1276,8 +1381,8 @@ impl App {
                       Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, (64.0 * alpha) as u8)),
                       egui::StrokeKind::Inside);
         let ac = self.power_ac.unwrap_or(false);
-        self.draw_battery_tex(ui, pos2(rect.min.x + 22.0, rect.center().y), 24.0, ac,
-                     power_status().map(|(_, v)| v).unwrap_or(0));
+        let pct = self.power_cached().map(|(_, v)| v).unwrap_or(0);
+        self.draw_battery_tex(ui, pos2(rect.min.x + 22.0, rect.center().y), 24.0, ac, pct);
         p.text(pos2(rect.min.x + 40.0, rect.center().y), Align2::LEFT_CENTER, &notice,
                font(14.0), Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * alpha) as u8));
     }
@@ -1309,8 +1414,8 @@ impl App {
         }
         if let Some((notice, _)) = self.power_notice.clone() {
             let ac = self.power_ac.unwrap_or(false);
-            self.draw_battery_tex(ui, pos2(island.min.x + 31.0, cy), 26.0, ac,
-                         power_status().map(|(_, v)| v).unwrap_or(0));
+            let pct = self.power_cached().map(|(_, v)| v).unwrap_or(0);
+            self.draw_battery_tex(ui, pos2(island.min.x + 31.0, cy), 26.0, ac, pct);
             p.text(pos2(island.min.x + 52.0, cy), Align2::LEFT_CENTER, &notice,
                    font(14.0), Color32::WHITE);
             p.text(pos2(island.max.x - 20.0, cy), Align2::RIGHT_CENTER,
@@ -1425,7 +1530,7 @@ impl App {
         // 右：日期/农历/星期/节日 + 电量（只在大岛，第 77/80 条）
         let mut rx = content.max.x;
         if self.s.show_battery {
-            if let Some((ac, pct)) = power_status() {
+            if let Some((ac, pct)) = self.power_cached() {
                 self.draw_battery_tex(ui, pos2(rx - 20.0, cy), 40.0, ac, pct);
                 rx -= 50.0;
             }
@@ -2111,30 +2216,6 @@ impl App {
             self.sort_open = !self.sort_open;
             if self.sort_open { self.sort_anim_at = Some(Instant::now()); }
         }
-        if self.sort_open {
-            // 弹簧弹出（第 47 条）：BackEase 过冲缩放
-            let t = self.sort_anim_at.map(|a| a.elapsed().as_secs_f32() / 0.28).unwrap_or(1.0).min(1.0);
-            let back = 1.0 + 2.7 * (t - 1.0).powi(3) + 1.7 * (t - 1.0).powi(2);
-            let pop_full = Rect::from_min_size(pos2(content.max.x - 152.0, content.min.y + 232.0), vec2(152.0, 84.0));
-            let pop = Rect::from_center_size(pop_full.center(), pop_full.size() * back.clamp(0.6, 1.08));
-            p.rect_filled(pop, Rounding::same((14.0) as u8), self.island_bg());
-            p.rect_stroke(pop, Rounding::same((14.0) as u8),
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 70)), egui::StrokeKind::Inside);
-            for (i, (label, by_cpu)) in [("按 CPU", true), ("按内存", false)].iter().enumerate() {
-                let r = Rect::from_min_size(
-                    pos2(pop.min.x + 6.0, pop.min.y + 6.0 + i as f32 * 36.0), vec2(140.0, 32.0));
-                let resp = ui.interact(r, egui::Id::new(("sort-opt", i)), Sense::click());
-                if self.sort_by_cpu == *by_cpu {
-                    p.rect_filled(r, Rounding::same((10.0) as u8), with_alpha(accent, 0.35));
-                }
-                p.text(r.min + vec2(12.0, 16.0), Align2::LEFT_CENTER, *label,
-                       font(13.0), Color32::WHITE);
-                if resp.clicked() {
-                    self.sort_by_cpu = *by_cpu;
-                    self.sort_open = false;
-                }
-            }
-        }
         // 进程排行列表（第 35/47/74 条）：可滚、分隔、等宽数字、本进程高亮
         let list_area = Rect::from_min_max(
             pos2(content.min.x, content.min.y + 236.0), content.max);
@@ -2167,6 +2248,38 @@ impl App {
                 ui.add_space(4.0);
             }
         });
+        if self.sort_open {
+            // 弹簧弹出（第 47 条）：BackEase 过冲缩放
+            let t = self.sort_anim_at.map(|a| a.elapsed().as_secs_f32() / 0.28).unwrap_or(1.0).min(1.0);
+            let back = 1.0 + 2.7 * (t - 1.0).powi(3) + 1.7 * (t - 1.0).powi(2);
+            let pop_full = Rect::from_min_size(pos2(content.max.x - 152.0, content.min.y + 232.0), vec2(152.0, 84.0));
+            let pop = Rect::from_center_size(pop_full.center(), pop_full.size() * back.clamp(0.6, 1.08));
+            // 不透明覆盖（47/59/68）：岛色实底+阴影，进程列表不许透出来；
+            // island_bg 带用户透明度，旧版半透明且画在列表之前被反盖
+            p.rect_filled(pop.translate(vec2(0.0, 4.0)), Rounding::same(14),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 110));
+            let bg = self.bg_current;
+            p.rect_filled(pop, Rounding::same(14),
+                Color32::from_rgb((bg.r() as u16 + 18).min(255) as u8,
+                                  (bg.g() as u16 + 18).min(255) as u8,
+                                  (bg.b() as u16 + 22).min(255) as u8));
+            p.rect_stroke(pop, Rounding::same((14.0) as u8),
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 70)), egui::StrokeKind::Inside);
+            for (i, (label, by_cpu)) in [("按 CPU", true), ("按内存", false)].iter().enumerate() {
+                let r = Rect::from_min_size(
+                    pos2(pop.min.x + 6.0, pop.min.y + 6.0 + i as f32 * 36.0), vec2(140.0, 32.0));
+                let resp = ui.interact(r, egui::Id::new(("sort-opt", i)), Sense::click());
+                if self.sort_by_cpu == *by_cpu {
+                    p.rect_filled(r, Rounding::same((10.0) as u8), with_alpha(accent, 0.35));
+                }
+                p.text(r.min + vec2(12.0, 16.0), Align2::LEFT_CENTER, *label,
+                       font(13.0), Color32::WHITE);
+                if resp.clicked() {
+                    self.sort_by_cpu = *by_cpu;
+                    self.sort_open = false;
+                }
+            }
+        }
     }
 
     fn page_settings(&mut self, ui: &mut egui::Ui, content: Rect) {
@@ -2479,6 +2592,7 @@ fn main() -> eframe::Result {
             .with_taskbar(false)
             .with_window_level(egui::WindowLevel::AlwaysOnTop),
         renderer: eframe::Renderer::Glow,
+        vsync: true, // 满帧跟随显示器刷新（240Hz 屏跑 240），与 C# CompositionTarget 同理
         ..Default::default()
     };
     eframe::run_native(
