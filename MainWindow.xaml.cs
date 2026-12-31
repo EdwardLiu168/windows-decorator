@@ -824,40 +824,62 @@ public partial class MainWindow : Window
 
         // 详情卡片：UV/湿度/体感/风/日出日落/气压/能见度/降水/AQI
         WeatherDetailGrid.Children.Clear();
-        WeatherDetailGrid.Children.Add(WeatherDetailCard("☀ 紫外线",
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("sun", "紫外线",
             $"{w.UvIndex:0} {w.UvLabel}", "#FACC15"));
-        WeatherDetailGrid.Children.Add(WeatherDetailCard("💧 湿度",
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("drop", "湿度",
             $"{w.Humidity}%", "#38BDF8"));
-        WeatherDetailGrid.Children.Add(WeatherDetailCard("🌡 体感温度",
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("thermometer", "体感温度",
             $"{w.FeelsLikeC:0}°C", "#FB923C"));
-        WeatherDetailGrid.Children.Add(WeatherDetailCard("🍃 风",
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("wind", "风",
             $"{w.WindDirection} {WeatherService.WindLevel(w.WindKmh)}级 · 阵风{w.WindGustKmh:0}km/h",
             "#4ADE80"));
-        WeatherDetailGrid.Children.Add(WeatherDetailCard("🌅 日出 / 日落",
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("sun-horizon", "日出 / 日落",
             $"{w.Sunrise} / {w.Sunset}", "#FDE68A"));
-        WeatherDetailGrid.Children.Add(WeatherDetailCard("🧭 气压",
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("gauge", "气压",
             $"{w.PressureHpa:0} hPa", "#A78BFA"));
-        WeatherDetailGrid.Children.Add(WeatherDetailCard("👁 能见度",
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("eye", "能见度",
             w.VisibilityKm > 0 ? $"{w.VisibilityKm:0.0} km" : "--", "#B8C5D6"));
-        WeatherDetailGrid.Children.Add(WeatherDetailCard("☔ 降水",
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("cloud-rain", "降水",
             $"概率{w.PrecipProbMax}% · 当前{w.PrecipMm:0.0}mm", "#7DD3FC"));
-        WeatherDetailGrid.Children.Add(WeatherDetailCard("😷 空气质量",
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("leaf", "空气质量",
             w.Aqi is not null
                 ? $"AQI {w.Aqi} {w.AqiLabel}" +
                   (w.Pm25 is not null ? $" · PM2.5 {w.Pm25:0}" : "")
                 : "暂无数据",
             w.Aqi is >= 151 ? "#F87171" : w.Aqi is >= 101 ? "#FBBF24" : "#4ADE80"));
-        WeatherDetailGrid.Children.Add(WeatherDetailCard("☁ 云量",
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("cloud", "云量",
             $"{w.CloudCover}%", "#E2E8F0"));
     }
 
-    private static Border WeatherDetailCard(string title, string value, string color)
+    // 71：Phosphor duotone 图标（MIT）+ 标题，颜色按指标保留
+    private static UIElement PhosphorIcon(string name, string color, double size = 18)
+    {
+        var canvas = new Canvas { Width = 256, Height = 256 };
+        if (PhosphorIcons.Duotone.TryGetValue(name, out var paths))
+        {
+            canvas.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(paths.Secondary), Fill = Brush(color), Opacity = 0.35,
+            });
+            canvas.Children.Add(new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(paths.Primary), Fill = Brush(color),
+            });
+        }
+        return new Viewbox { Width = size, Height = size, Child = canvas };
+    }
+
+    private static Border WeatherDetailCard(string icon, string title, string value, string color)
     {
         var stack = new StackPanel();
-        stack.Children.Add(new TextBlock
+        var header = new StackPanel { Orientation = Orientation.Horizontal };
+        header.Children.Add(PhosphorIcon(icon, color));
+        header.Children.Add(new TextBlock
         {
             Text = title, Foreground = Brush(color), FontSize = 11,
+            Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
         });
+        stack.Children.Add(header);
         stack.Children.Add(new TextBlock
         {
             Text = value, Foreground = Brush("White"), FontSize = 14,
@@ -1983,6 +2005,16 @@ public partial class MainWindow : Window
         UpdateGreeting();
     }
 
+    private void GreetingBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        e.Handled = true;
+        _settings.Settings.GreetingText = GreetingBox.Text.Trim();
+        _settings.Save();
+        UpdateGreeting();
+        Keyboard.ClearFocus();
+    }
+
     private void UpdateGreeting()
     {
         var custom = _settings.Settings.GreetingText;
@@ -2224,17 +2256,20 @@ public partial class MainWindow : Window
         MusicNoteText.Foreground = new SolidColorBrush(accent);
         // 67：词按钮开=实心强调色药丸+圆点+对比字，关=描边药丸+暗字无圆点，一眼可辨
         var lyricOn = _settings.Settings.LyricOnIsland;
-        var lum = 0.299 * accent.R + 0.587 * accent.G + 0.114 * accent.B;
+        // 药丸底压暗一档跟强调色走，不刺眼；开=实心+圆点+粗字，关=描边幽灵+暗字，形状也不同
+        var pill = Color.FromRgb((byte)(accent.R * 0.82), (byte)(accent.G * 0.82),
+            (byte)(accent.B * 0.82));
+        var lum = 0.299 * pill.R + 0.587 * pill.G + 0.114 * pill.B;
         var onFg = lum > 150 ? Brushes.Black : Brushes.White;
         LyricTogglePill.Background = lyricOn
-            ? new SolidColorBrush(accent) : Brushes.Transparent;
+            ? new SolidColorBrush(pill) : Brushes.Transparent;
         LyricTogglePill.BorderBrush = lyricOn
-            ? new SolidColorBrush(accent)
-            : new SolidColorBrush(Color.FromArgb(0x55, 255, 255, 255));
+            ? new SolidColorBrush(pill)
+            : new SolidColorBrush(Color.FromArgb(0x66, 255, 255, 255));
         LyricToggleDot.Visibility = lyricOn ? Visibility.Visible : Visibility.Collapsed;
         LyricToggleDot.Fill = onFg;
         LyricToggleGlyph.Foreground = lyricOn
-            ? onFg : new SolidColorBrush(Color.FromArgb(0x99, 255, 255, 255));
+            ? onFg : new SolidColorBrush(Color.FromArgb(0xB3, 255, 255, 255));
         LyricToggleGlyph.FontWeight = lyricOn ? FontWeights.Bold : FontWeights.Normal;
     }
 
