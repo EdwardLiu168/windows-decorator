@@ -2059,47 +2059,51 @@ impl App {
             ui.label(egui::RichText::new("逐小时（可左右拖动）").size(11.0)
                 .color(Color32::from_rgba_unmultiplied(255, 255, 255, 153)));
             ui.add_space(8.0);
+            // 逐小时 + 温度曲线同一横滚区同步滚动：曲线点与每列中心对齐
             egui::ScrollArea::horizontal().id_salt("hourly").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for h in &w.hourly {
-                        ui.vertical(|ui| {
-                            ui.set_width(52.0);
-                            ui.label(egui::RichText::new(&h.time).size(11.0)
-                                .color(Color32::from_rgb(0xAA, 0xB4, 0xC4)));
-                            let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
-                            if let Some(id) = icon_ids.get(weather_kind(h.code, h.hour >= 19 || h.hour < 6)) {
-                                ui.painter().image(*id, Rect::from_center_size(r.center(), vec2(26.0, 26.0)),
-                                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                            }
-                            ui.label(egui::RichText::new(format!("{}°", h.temp.round() as i32))
-                                .color(Color32::WHITE));
-                            ui.label(egui::RichText::new(format!("{}%", h.precip_prob as i32))
-                                .size(11.0).color(Color32::from_rgb(0x4D, 0xB8, 0xFF)));
-                            ui.label(egui::RichText::new(format!("风{}级",
-                                ((h.wind / 6.0).round() as i32).clamp(0, 12)))
-                                .size(10.0).color(Color32::from_rgb(0xAA, 0xB4, 0xC4)));
-                        });
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    ui.horizontal(|ui| {
+                        for h in &w.hourly {
+                            ui.vertical(|ui| {
+                                ui.set_width(52.0);
+                                ui.label(egui::RichText::new(&h.time).size(11.0)
+                                    .color(Color32::from_rgb(0xAA, 0xB4, 0xC4)));
+                                let (r, _) = ui.allocate_exact_size(vec2(30.0, 30.0), Sense::hover());
+                                if let Some(id) = icon_ids.get(weather_kind(h.code, h.hour >= 19 || h.hour < 6)) {
+                                    ui.painter().image(*id, Rect::from_center_size(r.center(), vec2(26.0, 26.0)),
+                                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
+                                }
+                                ui.label(egui::RichText::new(format!("{}°", h.temp.round() as i32))
+                                    .color(Color32::WHITE));
+                                ui.label(egui::RichText::new(format!("{}%", h.precip_prob as i32))
+                                    .size(11.0).color(Color32::from_rgb(0x4D, 0xB8, 0xFF)));
+                                ui.label(egui::RichText::new(format!("风{}级",
+                                    ((h.wind / 6.0).round() as i32).clamp(0, 12)))
+                                    .size(10.0).color(Color32::from_rgb(0xAA, 0xB4, 0xC4)));
+                            });
+                        }
+                    });
+                    if w.hourly.len() > 1 {
+                        let total_w = w.hourly.len() as f32 * 56.0 - 4.0;
+                        let (r, _) = ui.allocate_exact_size(vec2(total_w, 48.0), Sense::hover());
+                        let lo = w.hourly.iter().map(|h| h.temp).fold(f32::MAX, f32::min);
+                        let hi = w.hourly.iter().map(|h| h.temp).fold(f32::MIN, f32::max);
+                        let span = (hi - lo).max(1.0);
+                        let pts: Vec<Pos2> = w.hourly.iter().enumerate().map(|(i, h)| {
+                            pos2(r.min.x + i as f32 * 56.0 + 26.0,
+                                 r.max.y - 6.0 - (r.height() - 12.0) * (h.temp - lo) / span)
+                        }).collect();
+                        ui.painter().add(egui::Shape::line(pts.clone(),
+                            Stroke::new(2.2, Color32::from_rgb(0xFF, 0xC5, 0x3D))));
+                        for pt in &pts {
+                            ui.painter().circle_filled(*pt, 2.8, Color32::WHITE);
+                        }
                     }
                 });
             });
-            // 逐小时温度曲线（第 20 条）
-            if w.hourly.len() > 1 {
-                let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-                let lo = w.hourly.iter().map(|h| h.temp).fold(f32::MAX, f32::min);
-                let hi = w.hourly.iter().map(|h| h.temp).fold(f32::MIN, f32::max);
-                let span = (hi - lo).max(1.0);
-                let pts: Vec<Pos2> = w.hourly.iter().enumerate().map(|(i, h)| {
-                    pos2(r.min.x + r.width() * i as f32 / (w.hourly.len() - 1) as f32,
-                         r.max.y - 4.0 - (r.height() - 8.0) * (h.temp - lo) / span)
-                }).collect();
-                ui.painter().add(egui::Shape::line(pts.clone(),
-                    Stroke::new(2.0, Color32::from_rgb(0xFF, 0xC5, 0x3D))));
-                for pt in pts.iter().step_by(3) {
-                    ui.painter().circle_filled(*pt, 2.5, Color32::WHITE);
-                }
-            }
             ui.add_space(16.0);
-            ui.label(egui::RichText::new("未来七天").size(11.0)
+            ui.label(egui::RichText::new("未来七天").size(13.0)
                 .color(Color32::from_rgba_unmultiplied(255, 255, 255, 153)));
             ui.add_space(6.0);
             let week_lo = w.daily.iter().map(|x| x.lo).fold(f32::MAX, f32::min);
@@ -2107,15 +2111,15 @@ impl App {
             for day in &w.daily {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(weekday_label(&day.date))
-                        .size(12.0).color(Color32::WHITE));
-                    let (r, _) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                        .size(14.0).color(Color32::WHITE));
+                    let (r, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::hover());
                     if let Some(id) = icon_ids.get(weather_kind(day.code, false)) {
-                        ui.painter().image(*id, Rect::from_center_size(r.center(), vec2(20.0, 20.0)),
+                        ui.painter().image(*id, Rect::from_center_size(r.center(), vec2(30.0, 30.0)),
                             Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
                     }
                     ui.label(egui::RichText::new(format!("{}°", day.lo.round() as i32))
-                        .size(12.0).color(Color32::from_rgb(0x7D, 0xD3, 0xFC)));
-                    let (bar, _) = ui.allocate_exact_size(vec2(150.0, 6.0), Sense::hover());
+                        .size(14.0).color(Color32::from_rgb(0x7D, 0xD3, 0xFC)));
+                    let (bar, _) = ui.allocate_exact_size(vec2(190.0, 9.0), Sense::hover());
                     let p = ui.painter();
                     p.rect_filled(bar, Rounding::same((3.0) as u8),
                         Color32::from_rgba_unmultiplied(255, 255, 255, 36));
@@ -2125,7 +2129,7 @@ impl App {
                     p.rect_filled(Rect::from_min_max(pos2(x0, bar.min.y), pos2(x1.max(x0 + 6.0), bar.max.y)),
                         Rounding::same((3.0) as u8), Color32::from_rgb(0xFF, 0xC5, 0x3D));
                     ui.label(egui::RichText::new(format!("{}°", day.hi.round() as i32))
-                        .size(12.0).color(Color32::from_rgb(0xFF, 0xC5, 0x3D)));
+                        .size(14.0).color(Color32::from_rgb(0xFF, 0xC5, 0x3D)));
                 });
             }
             ui.add_space(16.0);
