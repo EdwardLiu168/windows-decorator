@@ -535,7 +535,10 @@
                         </ScrollViewer>
 
                         <!-- 资源详情页 -->
-                        <StackPanel x:Name="ResourcePage" Visibility="Collapsed">
+                        <ScrollViewer x:Name="ResourcePage" Visibility="Collapsed"
+                                      VerticalScrollBarVisibility="Hidden"
+                                      HorizontalScrollBarVisibility="Disabled">
+                        <StackPanel Margin="0,0,0,24">
                             <TextBlock Text="资源占用" Foreground="White" FontSize="17"
                                        FontWeight="SemiBold"/>
                             <StackPanel x:Name="UsageBarsPanel" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0"/>
@@ -564,6 +567,7 @@
                             </Border>
                             </Grid>
                         </StackPanel>
+                        </ScrollViewer>
 
                         <!-- 设置页 -->
                         <ScrollViewer x:Name="SettingsPage" Visibility="Collapsed"

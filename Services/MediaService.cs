@@ -64,6 +64,7 @@ public sealed class MediaService
     private string _coverKey = "";
     private DateTime _coverKeyChangedAt = DateTime.MinValue;
     private byte[]? _coverBytes;
+    private byte[]? _staleCoverBytes;
 
     private async Task<GlobalSystemMediaTransportControlsSession?> GetSessionAsync()
     {
@@ -98,20 +99,36 @@ public sealed class MediaService
             if (playback.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
                 position += DateTimeOffset.Now - timeline.LastUpdatedTime;
 
-            var key = props.Title + "|" + props.Artist;
+            // 73：封面 key 带专辑名，同名不同专辑也刷新
+            var key = props.Title + "|" + props.Artist + "|" + (props.AlbumTitle ?? "");
             if (key != _coverKey)
             {
+                var previous = _coverBytes;
                 _coverKey = key;
                 _coverKeyChangedAt = DateTime.Now;
-                _coverBytes = await ReadCoverAsync(props.Thumbnail);
+                var first = await ReadCoverAsync(props.Thumbnail);
+                // 切歌瞬间缩略图常还是上一首：与上一首字节相同先视为旧图，
+                // 清空占位并在窗口期内继续重读，绝不停在上一首封面
+                _staleCoverBytes = previous;
+                _coverBytes = first is not null && previous is not null &&
+                              first.SequenceEqual(previous) ? null : first;
             }
-            else if (DateTime.Now - _coverKeyChangedAt < TimeSpan.FromSeconds(8))
+            else if (DateTime.Now - _coverKeyChangedAt < TimeSpan.FromSeconds(15))
             {
-                // 切歌瞬间封面缩略图常是上一首或为空，8 秒内反复重读直到更新
                 var fresh = await ReadCoverAsync(props.Thumbnail);
                 if (fresh is not null && fresh.Length > 0 &&
-                    (_coverBytes is null || !fresh.SequenceEqual(_coverBytes)))
+                    (_staleCoverBytes is null || !fresh.SequenceEqual(_staleCoverBytes)))
+                {
                     _coverBytes = fresh;
+                    _staleCoverBytes = null;
+                }
+                else if (_coverBytes is null &&
+                         DateTime.Now - _coverKeyChangedAt > TimeSpan.FromSeconds(6))
+                {
+                    // 同专辑连播封面本就相同：等够久仍是同一张就接受
+                    _coverBytes = fresh ?? _staleCoverBytes;
+                    _staleCoverBytes = null;
+                }
             }
 
             return new MediaInfo(

@@ -52,6 +52,7 @@ public partial class MainWindow : Window
     private int _displayMode; // 0 正常 1 紧凑(最大化) 2 隐藏(真全屏)
     private bool _lyricMode;
     private string _clockSongKey = "";
+    private string _lyricSongKey = "";
     private TimeSpan _clockBasePosition;
     private DateTime _clockBaseTime = DateTime.Now;
     private TimeSpan _lastReportedPosition = TimeSpan.FromSeconds(-999);
@@ -158,6 +159,8 @@ public partial class MainWindow : Window
         WireSmoothScroll(MainPage);
         WireSmoothScroll(WeatherPage);
         WireSmoothScroll(SettingsPage);
+        WireSmoothScroll(ResourcePage);
+        WireResourceDrag();
         WireHourlyDrag();
         // RGB 滑杆事件在界面完全加载后才挂，避免初始化时触发崩溃；初始黑色
         RedSlider.ValueChanged += RgbSlider_Changed;
@@ -188,7 +191,7 @@ public partial class MainWindow : Window
             var pos = _clockBasePosition + (DateTime.Now - _clockBaseTime);
             var info = await _lyricService.GetCurrentLineInfoAsync(
                 _media.Title, _media.Artist, pos);
-            _currentLyric = info?.Text ?? _currentLyric;
+            _currentLyric = info?.Text; // 75：无当前行就清空，不挂上一句/上一首
             if (_currentLyric is not null && info is not null)
             {
                 // 45：滚动速度按本行剩余时长自适应，下一行开始前必须滚完
@@ -570,8 +573,26 @@ public partial class MainWindow : Window
             _lastReportedPosition = reportedPosition;
             var displayPosition = _media.IsPlaying ? estimated : reportedPosition;
             _media = _media with { Position = displayPosition };
+            if (songKey != _lyricSongKey)
+            {
+                // 75：切歌瞬间清空歌词显示，纯音乐不挂上一首最后一句
+                _lyricSongKey = songKey;
+                _currentLyric = null;
+                LyricText.Text = "";
+                CapsuleLyricText.Text = "";
+                _marqueeKeys.Remove(LyricText);
+                _marqueeKeys.Remove(CapsuleLyricText);
+            }
             _currentLyric = await _lyricService.GetCurrentLineAsync(
                 _media.Title, _media.Artist, displayPosition);
+            if (_currentLyric is null && !_lyricService.IsFetching &&
+                !_lyricService.HasLyrics)
+            {
+                LyricText.BeginAnimation(Canvas.LeftProperty, null);
+                Canvas.SetLeft(LyricText, 0);
+                LyricText.Text = "纯音乐 / 暂无歌词";
+                _marqueeKeys.Remove(LyricText);
+            }
             SetMarqueeText(SongTitleText, SongTitleCanvas, _media.Title, 7, loop: true);
             SongArtistText.Text = _media.Artist;
             MediaAppText.Text = _media.AppName;
@@ -637,9 +658,23 @@ public partial class MainWindow : Window
     private int _coverHash;
     private void UpdateCover(MediaInfo media)
     {
-        if (media.CoverBytes is null) return;
+        if (media.CoverBytes is null)
+        {
+            // 73：新歌封面未到先清旧图占位，不停在上一首
+            if (CoverImage.Source is not null && _coverCacheKey !=
+                media.Title + "|" + media.Artist)
+            {
+                CoverImage.Source = null;
+                _coverCacheKey = media.Title + "|" + media.Artist;
+                _coverHash = 0;
+            }
+            return;
+        }
         var key = media.Title + "|" + media.Artist;
-        var hash = media.CoverBytes.Length;
+        // 73：按内容算 hash（只看长度会漏掉同大小的不同封面）
+        var hash = media.CoverBytes.Length * 31 +
+                   (media.CoverBytes.Length > 100
+                       ? media.CoverBytes[50] * 256 + media.CoverBytes[^50] : 0);
         if (key == _coverCacheKey && hash == _coverHash &&
             CoverImage.Source is not null) return;
         _coverCacheKey = key;
@@ -1908,6 +1943,48 @@ public partial class MainWindow : Window
             HourlyScroll.ScrollToHorizontalOffset(Math.Clamp(
                 HourlyScroll.HorizontalOffset - e.Delta * 0.9,
                 0, HourlyScroll.ScrollableWidth));
+        };
+    }
+
+    // 74：资源页拖拽滚动（滚轮走 WireSmoothScroll）
+    private bool _resourceDragging;
+    private Point _resourceDragStart;
+    private double _resourceStartOffset;
+    private void WireResourceDrag()
+    {
+        ResourcePage.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource is DependencyObject src)
+            {
+                var node = src;
+                while (node is not null && node != ResourcePage)
+                {
+                    if (node is System.Windows.Controls.Primitives.ButtonBase) return;
+                    node = VisualTreeHelper.GetParent(node);
+                }
+            }
+            _resourceDragging = true;
+            _resourceDragStart = e.GetPosition(ResourcePage);
+            _resourceStartOffset = ResourcePage.VerticalOffset;
+        };
+        ResourcePage.PreviewMouseMove += (_, e) =>
+        {
+            if (!_resourceDragging || e.LeftButton != MouseButtonState.Pressed) return;
+            var dy = e.GetPosition(ResourcePage).Y - _resourceDragStart.Y;
+            if (Math.Abs(dy) > 4)
+            {
+                _suppressCapsuleToggle = true;
+                ResourcePage.CaptureMouse();
+            }
+            var target = Math.Clamp(_resourceStartOffset - dy, 0,
+                ResourcePage.ScrollableHeight);
+            ResourcePage.ScrollToVerticalOffset(target);
+            _scrollTargets[ResourcePage] = target;
+        };
+        ResourcePage.PreviewMouseLeftButtonUp += (_, _) =>
+        {
+            _resourceDragging = false;
+            ResourcePage.ReleaseMouseCapture();
         };
     }
 

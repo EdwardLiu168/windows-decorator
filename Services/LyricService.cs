@@ -16,6 +16,8 @@ public sealed class LyricService
     private bool _fetching;
     private DateTime _lastFailTime = DateTime.MinValue;
     public int LastLineCount { get; private set; }
+    public bool IsFetching => _fetching;
+    public bool HasLyrics => _lines.Count > 0;
     public string LastSource { get; private set; } = "无";
 
     public sealed record LyricLineInfo(string Text, TimeSpan Start, TimeSpan NextStart);
@@ -41,10 +43,19 @@ public sealed class LyricService
     public async Task<string?> GetCurrentLineAsync(string title, string artist, TimeSpan position)
     {
         var key = title + "|" + artist;
-        if (key != _cacheKey && !_fetching &&
+        // 75：切歌瞬间先清空旧歌词，绝不把上一首串到新歌（纯音乐也一样）
+        if (key != _cacheKey)
+        {
+            _cacheKey = key;
+            _lines = new();
+            LastLineCount = 0;
+            LastSource = "无";
+        }
+        if (_lines.Count == 0 && !_fetching &&
             DateTime.Now - _lastFailTime > TimeSpan.FromSeconds(20))
         {
             _fetching = true;
+            var fetchKey = key;
             try
             {
                 var lrc = await FetchFromQqAsync(title, artist);
@@ -59,11 +70,14 @@ public sealed class LyricService
                     lrc = await FetchFromNetEaseAsync(title, artist);
                     if (lrc is not null) LastSource = "网易云";
                 }
-                _lines = lrc is null ? new() : ParseLrc(lrc);
-                LastLineCount = _lines.Count;
-                _cacheKey = key;
+                if (fetchKey == _cacheKey)
+                {
+                    _lines = lrc is null ? new() : ParseLrc(lrc);
+                    LastLineCount = _lines.Count;
+                    if (_lines.Count == 0) _lastFailTime = DateTime.Now;
+                }
             }
-            catch { _lines = new(); _cacheKey = key; }
+            catch { if (fetchKey == _cacheKey) { _lines = new(); _lastFailTime = DateTime.Now; } }
             finally { _fetching = false; }
         }
         string? current = null;
@@ -217,7 +231,11 @@ public sealed class LyricService
             var sb = new System.Text.StringBuilder(len);
             LCMapStringEx("zh-CN", LCMAP_SIMPLIFIED_CHINESE,
                 text, text.Length, sb, len, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-            return sb.ToString();
+            // 72：繁→简是逐字等长映射；LCMapStringEx 返回长度含结尾符，
+            // StringBuilder 会多带一个怪字（英文行尾也多符号），截回原长
+            var result = sb.ToString();
+            if (result.Length > text.Length) result = result[..text.Length];
+            return result.TrimEnd('\0');
         }
         catch { return text; }
     }
