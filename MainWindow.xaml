@@ -37,8 +37,8 @@
         </Style>
         <Style x:Key="Card" TargetType="Border">
             <Setter Property="Background" Value="#1AFFFFFF"/>
-            <Setter Property="CornerRadius" Value="16"/>
-            <Setter Property="Padding" Value="14,10"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="Padding" Value="12,7"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
             <Setter Property="RenderTransform"><Setter.Value><ScaleTransform/></Setter.Value></Setter>
@@ -52,7 +52,8 @@
             <Setter Property="Foreground" Value="#99FFFFFF"/><Setter Property="FontSize" Value="11"/>
         </Style>
         <Style x:Key="Value" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="White"/><Setter Property="FontSize" Value="14"/>
+            <Setter Property="Foreground" Value="White"/><Setter Property="FontSize" Value="13"/>
+            <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
             <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,3,0,0"/>
         </Style>
             <Style x:Key="PlainIconButton" TargetType="Button">
@@ -63,7 +64,7 @@
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Template"><Setter.Value>
                 <ControlTemplate TargetType="Button">
-                    <Border Background="Transparent" Padding="10,6">
+                    <Border Background="Transparent" Padding="6,6">
                         <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                     </Border>
                     <ControlTemplate.Triggers>
@@ -142,9 +143,35 @@
                         </Grid>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="Track" Property="Background" Value="#4ADE80"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard><Storyboard>
+                                        <ThicknessAnimation Storyboard.TargetName="Knob"
+                                            Storyboard.TargetProperty="Margin"
+                                            To="22,0,0,0" Duration="0:0:0.22">
+                                            <ThicknessAnimation.EasingFunction>
+                                                <CubicEase EasingMode="EaseOut"/>
+                                            </ThicknessAnimation.EasingFunction>
+                                        </ThicknessAnimation>
+                                        <ColorAnimation Storyboard.TargetName="Track"
+                                            Storyboard.TargetProperty="(Border.Background).(SolidColorBrush.Color)"
+                                            To="#4ADE80" Duration="0:0:0.22"/>
+                                    </Storyboard></BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard><Storyboard>
+                                        <ThicknessAnimation Storyboard.TargetName="Knob"
+                                            Storyboard.TargetProperty="Margin"
+                                            To="2,0,0,0" Duration="0:0:0.22">
+                                            <ThicknessAnimation.EasingFunction>
+                                                <CubicEase EasingMode="EaseOut"/>
+                                            </ThicknessAnimation.EasingFunction>
+                                        </ThicknessAnimation>
+                                        <ColorAnimation Storyboard.TargetName="Track"
+                                            Storyboard.TargetProperty="(Border.Background).(SolidColorBrush.Color)"
+                                            To="#33FFFFFF" Duration="0:0:0.22"/>
+                                    </Storyboard></BeginStoryboard>
+                                </Trigger.ExitActions>
                                 <Setter TargetName="Track" Property="BorderBrush" Value="#4ADE80"/>
-                                <Setter TargetName="Knob" Property="Margin" Value="22,0,0,0"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -156,7 +183,7 @@
     <Grid>
         <Border x:Name="Capsule" Width="300" Height="46"
                 HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,12,0,0"
-                CornerRadius="23" BorderThickness="1.2"
+                CornerRadius="23" BorderThickness="1"
                 MouseLeftButtonUp="Capsule_MouseLeftButtonUp" Cursor="Hand" ClipToBounds="True">
             <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
@@ -166,14 +193,7 @@
                 </LinearGradientBrush>
             </Border.Background>
             <Border.BorderBrush>
-                <!-- 边缘色散：左上青、右下品红的微光 -->
-                <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
-                    <GradientStop Color="#B3FFFFFF" Offset="0"/>
-                    <GradientStop Color="#6680E8FF" Offset="0.3"/>
-                    <GradientStop Color="#33FFFFFF" Offset="0.55"/>
-                    <GradientStop Color="#66FF9DE2" Offset="0.8"/>
-                    <GradientStop Color="#99FFFFFF" Offset="1"/>
-                </LinearGradientBrush>
+                <SolidColorBrush Color="#40FFFFFF"/>
             </Border.BorderBrush>
             <Border.ContextMenu>
                 <ContextMenu>
@@ -192,8 +212,6 @@
                         </LinearGradientBrush>
                     </Border.Background>
                 </Border>
-                <Image x:Name="CoverBackground" Stretch="UniformToFill" Opacity="0.16"
-                       Visibility="Collapsed"/>
                 <Grid x:Name="InnerGrid" Margin="18,10,18,12">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/><RowDefinition Height="*"/>
@@ -214,12 +232,13 @@
                         </StackPanel>
                         <TextBlock x:Name="ClockText" Grid.Column="1" Text="--:--" Foreground="White"
                                    FontSize="15" FontWeight="SemiBold" Margin="14,0"
+                                   Typography.NumeralAlignment="Tabular"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         <TextBlock x:Name="CapsuleLyricText" Grid.Column="2" Text=""
                                    Foreground="#7DD3FC" FontSize="13" Visibility="Collapsed"
                                    VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                         <TextBlock x:Name="MusicNoteText" Grid.Column="3" Text="♪" FontSize="17"
-                                   Foreground="#4ADE80" FontWeight="Bold"
+                                   Foreground="#4ADE80" FontWeight="Bold" Margin="8,0,3,0"
                                    HorizontalAlignment="Right" VerticalAlignment="Center"
                                    Visibility="Collapsed"/>
                     </Grid>
@@ -233,9 +252,12 @@
 
                         <!-- 主页面 -->
                         <ScrollViewer x:Name="MainPage" VerticalScrollBarVisibility="Hidden" HorizontalScrollBarVisibility="Disabled"><StackPanel>
-                            <Grid>
+                            <StackPanel x:Name="MusicAppSelector" Orientation="Horizontal"
+                                        Margin="0,0,0,8" Visibility="Collapsed"/>
+                            <Grid x:Name="PlayerRow">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*" MinWidth="96"/>
                                     <ColumnDefinition Width="Auto"/>
                                 </Grid.ColumnDefinitions>
                                 <Grid Grid.Column="0" Width="64" Height="64">
@@ -255,10 +277,10 @@
                                                FontSize="14" Margin="0,8,0,0" MinHeight="20"
                                                TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
-                                <Grid Grid.Column="2" Margin="14,0,6,0" VerticalAlignment="Center">
+                                <Grid Grid.Column="2" Margin="10,0,4,0" VerticalAlignment="Center">
                                 <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="46"/><ColumnDefinition Width="46"/>
-                                    <ColumnDefinition Width="46"/><ColumnDefinition Width="46"/>
+                                    <ColumnDefinition Width="52"/><ColumnDefinition Width="52"/>
+                                    <ColumnDefinition Width="52"/><ColumnDefinition Width="52"/>
                                 </Grid.ColumnDefinitions>
                                 <Button Grid.Column="0" Style="{StaticResource PlainIconButton}"
                                         HorizontalAlignment="Center" Click="Previous_Click">
@@ -323,10 +345,9 @@
                             </StackPanel>
                             <TextBlock x:Name="MediaAppText" Text="" Foreground="#66FFFFFF"
                                        FontSize="11" HorizontalAlignment="Center" Margin="0,8,0,0"/>
-                            <Grid Margin="0,14,0,0">
+                            <Grid Margin="0,10,0,0">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
-                                    <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
                                 <Border Grid.Column="0" Style="{StaticResource Card}" Margin="0,0,6,0"
                                         MouseLeftButtonUp="WeatherCard_Click">
@@ -344,6 +365,31 @@
                                         <TextBlock x:Name="MemoryText" Text="内存 --" Style="{StaticResource Label}"/>
                                     </StackPanel>
                                 </Border>
+                            </Grid>
+                            <Grid Margin="2,12,2,0">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/><ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,10,0">
+                                    <Grid>
+                                        <TextBlock Text="音量" Style="{StaticResource Label}"/>
+                                        <TextBlock x:Name="VolumeText" Text="--%" Style="{StaticResource Label}"
+                                                   HorizontalAlignment="Right"
+                                                   Typography.NumeralAlignment="Tabular"/>
+                                    </Grid>
+                                    <Slider x:Name="VolumeSlider" Minimum="0" Maximum="100"
+                                            Margin="0,2,0,0" ValueChanged="VolumeSlider_Changed"/>
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Margin="10,0,0,0">
+                                    <Grid>
+                                        <TextBlock Text="亮度" Style="{StaticResource Label}"/>
+                                        <TextBlock x:Name="BrightnessText" Text="--%" Style="{StaticResource Label}"
+                                                   HorizontalAlignment="Right"
+                                                   Typography.NumeralAlignment="Tabular"/>
+                                    </Grid>
+                                    <Slider x:Name="BrightnessSlider" Minimum="0" Maximum="100"
+                                            Margin="0,2,0,0" ValueChanged="BrightnessSlider_Changed"/>
+                                </StackPanel>
                             </Grid>
                         </StackPanel></ScrollViewer>
 
@@ -381,12 +427,6 @@
                             <StackPanel>
                                 <TextBlock Text="设置" Foreground="White" FontSize="17"
                                            FontWeight="SemiBold"/>
-                                <TextBlock Text="播放器" Style="{StaticResource Label}" Margin="0,16,0,8"/>
-                                <CheckBox x:Name="LyricOnIslandCheck" Content="把歌词显示到小岛上"
-                                          Foreground="White" Margin="0,12,0,0"
-                                          Checked="LyricOnIsland_Changed" Unchecked="LyricOnIsland_Changed"
-                                         />
-
                                 <TextBlock Text="外观" Style="{StaticResource Label}" Margin="0,20,0,8"/>
                                 <TextBlock Text="岛的颜色" Foreground="White" FontSize="13"/>
                                 <StackPanel x:Name="ColorPresetsPanel" Orientation="Horizontal"

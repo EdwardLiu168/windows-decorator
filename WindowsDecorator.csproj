@@ -16,12 +16,11 @@
     <Reference Include="UIAutomationClient" />
     <Reference Include="UIAutomationTypes" />
   </ItemGroup>
-  <ItemGroup>
-    <None Include="LiquidGlass.fx" />
-    <Resource Include="LiquidGlass.ps" Condition="Exists('LiquidGlass.ps')" />
-  </ItemGroup>
-  <Target Name="CompileLiquidGlassShader" BeforeTargets="BeforeBuild">
-    <Exec Command="&quot;$(ProgramFiles(x86))\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe&quot; /T ps_3_0 /E main /Fo LiquidGlass.ps LiquidGlass.fx"
-          Condition="Exists('$(ProgramFiles(x86))\Windows Kits\10\bin\10.0.26100.0\x64\fxc.exe')" />
-  </Target>
+  <!-- 瘦身：不改成依赖框架（避免没装运行时打不开），只做安全优化 -->
+  <PropertyGroup>
+    <InvariantGlobalization>false</InvariantGlobalization>
+    <TieredCompilation>true</TieredCompilation>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+  </PropertyGroup>
 </Project>

@@ -12,6 +12,54 @@ public sealed record MediaInfo(
 public sealed class MediaService
 {
     private GlobalSystemMediaTransportControlsSession? _session;
+
+    /// <summary>用户在岛上选定的音乐 App（SourceAppUserModelId），null=自动。</summary>
+    public string? SelectedAppId { get; set; }
+
+    public sealed record MusicSession(string AppId, string AppName, bool IsPlaying);
+
+    private static bool IsMusicApp(string? appId)
+    {
+        var id = (appId ?? "").ToLowerInvariant();
+        return id.Contains("qqmusic") || id.Contains("cloudmusic") ||
+               id.Contains("netease") || id.Contains("kugou") || id.Contains("spotify");
+    }
+
+    /// <summary>当前所有音乐 App 的系统媒体会话（多开时给用户选）。</summary>
+    public async Task<List<MusicSession>> GetMusicSessionsAsync()
+    {
+        try
+        {
+            var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
+            return manager.GetSessions()
+                .Where(s => IsMusicApp(s.SourceAppUserModelId))
+                .GroupBy(s => s.SourceAppUserModelId)
+                .Select(g => g.First())
+                .Select(s => new MusicSession(
+                    s.SourceAppUserModelId,
+                    FriendlyAppName(s.SourceAppUserModelId),
+                    s.GetPlaybackInfo().PlaybackStatus ==
+                        GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing))
+                .ToList();
+        }
+        catch { return new List<MusicSession>(); }
+    }
+
+    /// <summary>是否有音乐软件在后台运行（进程级，暂停/未播放也算）。</summary>
+    public static bool IsMusicAppRunning()
+    {
+        try
+        {
+            return System.Diagnostics.Process.GetProcesses()
+                .Any(p =>
+                {
+                    var n = p.ProcessName.ToLowerInvariant();
+                    return n.Contains("qqmusic") || n.Contains("cloudmusic") ||
+                           n.Contains("kugou") || n.Contains("spotify");
+                });
+        }
+        catch { return false; }
+    }
     private string _coverKey = "";
     private DateTime _coverKeyChangedAt = DateTime.MinValue;
     private byte[]? _coverBytes;
@@ -23,12 +71,11 @@ public sealed class MediaService
             var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
             // 优先选音乐 App 的会话，避免暂停后当前会话被别的 App 抢走导致音乐消失
             var sessions = manager.GetSessions();
-            _session = sessions.FirstOrDefault(s =>
-            {
-                var id = (s.SourceAppUserModelId ?? "").ToLowerInvariant();
-                return id.Contains("qqmusic") || id.Contains("cloudmusic") ||
-                       id.Contains("netease") || id.Contains("kugou");
-            }) ?? manager.GetCurrentSession();
+            _session = (SelectedAppId is not null
+                    ? sessions.FirstOrDefault(s => s.SourceAppUserModelId == SelectedAppId)
+                    : null)
+                ?? sessions.FirstOrDefault(s => IsMusicApp(s.SourceAppUserModelId))
+                ?? manager.GetCurrentSession();
             return _session;
         }
         catch { return null; }
