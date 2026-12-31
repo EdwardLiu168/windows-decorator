@@ -14,15 +14,18 @@ eframe = { version = "0.31", default-features = false, features = ["glow", "defa
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "2", default-features = false, features = ["native-tls", "json"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Foundation",
+    "Foundation_Collections",
     "Media_Control",
     "Win32_Foundation",
     "Win32_System_Power",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Storage_Streams",
 ] }
 
 # 瘦身（第 8 条）：Rust 地基的立项理由之一

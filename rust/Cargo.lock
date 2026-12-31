@@ -2487,6 +2487,7 @@ name = "windows-decorator"
 version = "0.7.0-rust.1"
 dependencies = [
  "eframe",
+ "image",
  "serde",
  "serde_json",
  "ureq",

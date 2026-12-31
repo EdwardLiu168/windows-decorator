@@ -9,6 +9,7 @@ pub struct MediaInfo {
     pub duration_secs: f64,
     pub lyric: String, // 当前行
     pub has_session: bool,
+    pub cover: Vec<u8>, // SMTC 专辑封面 PNG/JPEG 字节（切歌刷新，第 73 条）
 }
 
 #[cfg(windows)]
@@ -17,7 +18,11 @@ pub fn poll() -> MediaInfo {
     let mut info = MediaInfo::default();
     let Ok(manager) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .and_then(|op| op.get()) else { return info };
-    let Ok(session) = manager.GetCurrentSession() else { return info };
+    // 优先音乐 App 会话（C# MediaService.GetSessionAsync），避免被浏览器等抢走
+    let session = manager.GetSessions().ok()
+        .and_then(|ss| ss.into_iter().find(|x| is_music_app(&x.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default())))
+        .or_else(|| manager.GetCurrentSession().ok());
+    let Some(session) = session else { return info };
     info.has_session = true;
     if let Ok(id) = session.SourceAppUserModelId() {
         info.app = id.to_string();
@@ -25,6 +30,21 @@ pub fn poll() -> MediaInfo {
     if let Ok(props) = session.TryGetMediaPropertiesAsync().and_then(|op| op.get()) {
         info.title = props.Title().map(|s| s.to_string()).unwrap_or_default();
         info.artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
+        if let Ok(thumb) = props.Thumbnail() {
+            if let Ok(stream) = thumb.OpenReadAsync().and_then(|op| op.get()) {
+                use windows::Storage::Streams::{DataReader, InputStreamOptions};
+                let size = stream.Size().unwrap_or(0) as u32;
+                if size > 0 && size < 4_000_000 {
+                    if let Ok(reader) = DataReader::CreateDataReader(&stream) {
+                        if reader.LoadAsync(size).and_then(|op| op.get()).is_ok() {
+                            let mut buf = vec![0u8; size as usize];
+                            if reader.ReadBytes(&mut buf).is_ok() { info.cover = buf; }
+                        }
+                    }
+                }
+                let _ = InputStreamOptions::None;
+            }
+        }
     }
     if let Ok(pb) = session.GetPlaybackInfo() {
         if let Ok(st) = pb.PlaybackStatus() {
@@ -41,12 +61,28 @@ pub fn poll() -> MediaInfo {
 #[cfg(not(windows))]
 pub fn poll() -> MediaInfo { MediaInfo::default() }
 
+pub fn is_music_app(app_id: &str) -> bool {
+    let id = app_id.to_lowercase();
+    id.contains("qqmusic") || id.contains("cloudmusic") || id.contains("netease")
+        || id.contains("kugou") || id.contains("spotify")
+}
+pub fn friendly_app(app_id: &str) -> &'static str {
+    let id = app_id.to_lowercase();
+    if id.contains("qqmusic") { "QQ音乐" }
+    else if id.contains("cloudmusic") || id.contains("netease") { "网易云音乐" }
+    else if id.contains("kugou") { "酷狗音乐" }
+    else if id.contains("spotify") { "Spotify" } else { "" }
+}
+
 #[cfg(windows)]
 pub fn control(action: &str) {
     use windows::Media::Control::*;
     let Ok(manager) = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .and_then(|op| op.get()) else { return };
-    let Ok(session) = manager.GetCurrentSession() else { return };
+    let session = manager.GetSessions().ok()
+        .and_then(|ss| ss.into_iter().find(|x| is_music_app(&x.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default())))
+        .or_else(|| manager.GetCurrentSession().ok());
+    let Some(session) = session else { return };
     let _ = match action {
         "play" => session.TryPlayAsync().map(|_| ()),
         "pause" => session.TryPauseAsync().map(|_| ()),

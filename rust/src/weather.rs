@@ -46,7 +46,8 @@ fn text_code(t: &str) -> i32 {
 }
 
 fn get_json(url: &str, token: Option<&str>) -> Option<Value> {
-    let mut req = ureq::get(url).timeout(std::time::Duration::from_secs(8));
+    let mut req = ureq::get(url).timeout(std::time::Duration::from_secs(6))
+        .set("User-Agent", "Mozilla/5.0 WindowsDecorator");
     if let Some(t) = token { req = req.set("Authorization", &format!("Bearer {t}")); }
     req.call().ok()?.into_json().ok()
 }
@@ -57,6 +58,13 @@ fn f(v: &Value) -> f32 {
         .unwrap_or(0.0)
 }
 fn s(v: &Value) -> String { v.as_str().unwrap_or("").to_string() }
+fn pick<'a>(v: &'a Value, names: &[&str]) -> Option<&'a Value> {
+    names.iter().find_map(|n| v.get(n)).filter(|x| !x.is_null())
+}
+fn pick_s(v: &Value, names: &[&str]) -> String {
+    pick(v, names).map(|x| x.as_str().map(|t| t.to_string()).unwrap_or_else(|| x.to_string())).unwrap_or_default()
+}
+fn pick_f(v: &Value, names: &[&str]) -> f32 { pick(v, names).map(f).unwrap_or(0.0) }
 
 /// 晴川观象：token 由构建环境 QC_METEO_TOKEN 注入（option_env），源码无 token。
 fn fetch_qingchuan(city: &str) -> Option<Weather> {
@@ -68,44 +76,59 @@ fn fetch_qingchuan(city: &str) -> Option<Weather> {
     );
     let v = get_json(&url, Some(token))?;
     let data = v.get("data").unwrap_or(&v);
-    let now = data.get("now")?;
+    let now = pick(data, &["now", "current", "realtime"]).unwrap_or(data);
     let mut w = Weather {
         city: city.to_string(),
-        temp: f(&now["temp"]),
-        feels: f(&now["feels_like"]),
-        text: s(&now["text"]),
-        humidity: f(&now["humidity"]),
-        wind_dir: s(&now["wind_dir"]),
-        wind_scale: s(&now["wind_scale"]),
-        pressure: f(&now["pressure"]),
+        temp: pick_f(now, &["temp", "temperature", "temp_c"]),
+        feels: pick_f(now, &["feels_like", "feelsLike", "apparent_temperature", "feel_temp"]),
+        text: pick_s(now, &["text", "weather", "condition", "desc"]),
+        humidity: pick_f(now, &["humidity", "relative_humidity"]),
+        wind_dir: pick_s(now, &["wind_dir", "wind_direction", "windDir"]),
+        wind_scale: pick_s(now, &["wind_scale", "wind_level"]),
+        pressure: pick_f(now, &["pressure", "pressure_hpa"]),
         source: "晴川观象".into(),
         ..Default::default()
     };
     if w.text.is_empty() { return None; }
     w.code = text_code(&w.text);
-    if let Some(ws) = data.get("warnings").and_then(|x| x.as_array()) {
-        if let Some(first) = ws.first() {
-            let t = s(&first["title"]);
-            w.warning = Some(if t.is_empty() { s(&first["text"]) } else { t });
+    if let Some(ws) = pick(data, &["warnings", "warning", "alerts", "alert"]) {
+        if let Some(first) = ws.as_array().and_then(|a| a.first()) {
+            let mut t = if first.is_string() { s(first) }
+                else { pick_s(first, &["title", "headline", "name", "text", "type"]) };
+            if !t.is_empty() && !t.contains("预警") { t += "预警"; }
+            if !t.is_empty() { w.warning = Some(t); }
+        } else if ws.is_string() && !s(ws).is_empty() {
+            w.warning = Some(s(ws));
         }
     }
-    if let Some(hs) = data.get("hourly").and_then(|x| x.as_array()) {
-        w.hourly = hs.iter().take(24).map(|h| HourItem {
-            time: s(&h["time"]), temp: f(&h["temp"]),
-            code: text_code(&s(&h["text"])), precip_prob: f(&h["precip_prob"]),
-            wind: f(&h["wind_speed"]),
+    if let Some(loc) = data.get("location") {
+        let n = pick_s(loc, &["display_name", "name", "city"]);
+        if !n.is_empty() { w.city = n; }
+    }
+    if let Some(hs) = pick(data, &["hourly", "hours", "hourly_forecast"]).and_then(|x| x.as_array()) {
+        w.hourly = hs.iter().take(24).enumerate().map(|(i, h)| HourItem {
+            time: if i == 0 { "现在".into() } else {
+                let t = pick_s(h, &["time", "hour", "fx_time", "datetime"]);
+                t.get(11..13).map(|hh| format!("{}:00", hh.trim_start_matches('0'))).unwrap_or(t)
+            },
+            temp: pick_f(h, &["temp", "temperature"]),
+            code: text_code(&pick_s(h, &["text", "weather", "condition"])),
+            precip_prob: pick_f(h, &["precip_prob", "pop", "precipitation_probability"]),
+            wind: pick_f(h, &["wind_speed_kmh", "wind_speed"]),
         }).collect();
     }
-    if let Some(ds) = data.get("daily").and_then(|x| x.as_array()) {
-        w.daily = ds.iter().take(7).map(|d| DayItem {
-            date: s(&d["date"]), code: text_code(&s(&d["text_day"])),
-            lo: f(&d["temp_min"]), hi: f(&d["temp_max"]),
+    if let Some(ds) = pick(data, &["daily", "days", "daily_forecast", "forecast"]).and_then(|x| x.as_array()) {
+        w.daily = ds.iter().take(7).enumerate().map(|(i, d)| DayItem {
+            date: if i == 0 { "今天".into() } else { pick_s(d, &["date", "fx_date", "day"]) },
+            code: text_code(&pick_s(d, &["text_day", "text", "weather", "condition"])),
+            lo: pick_f(d, &["temp_min", "min", "low", "temp_low"]),
+            hi: pick_f(d, &["temp_max", "max", "high", "temp_high"]),
         }).collect();
     }
     // 生活建议结论式：「穿衣较冷 · 不用带伞 · 防晒强」（第 76 条）
-    if let Some(idx) = data.get("life_indices").and_then(|x| x.as_array()) {
+    if let Some(idx) = pick(data, &["life_indices", "indices", "life_index"]).and_then(|x| x.as_array()) {
         let parts: Vec<String> = idx.iter().take(5).filter_map(|i| {
-            let name = s(&i["name"]); let level = s(&i["level"]);
+            let name = pick_s(i, &["name", "title"]); let level = pick_s(i, &["level", "category", "text", "desc"]);
             if name.is_empty() || level.is_empty() { None }
             else if name.contains('伞') && (level.contains("不带") || level.contains("无需")) {
                 Some("不用带伞".into())
@@ -146,6 +169,8 @@ fn fetch_open_meteo(lat: f64, lon: f64, city: &str) -> Option<Weather> {
         code,
         humidity: f(&cur["relative_humidity_2m"]),
         pressure: f(&cur["surface_pressure"]),
+        wind_dir: ["北风","东北风","东风","东南风","南风","西南风","西风","西北风"]
+            [(((f(&cur["wind_direction_10m"]) + 22.5) / 45.0) as usize) % 8].into(),
         wind_scale: format!("{}km/h", f(&cur["wind_speed_10m"]) as i32),
         source: "Open-Meteo".into(),
         ..Default::default()
@@ -154,7 +179,7 @@ fn fetch_open_meteo(lat: f64, lon: f64, city: &str) -> Option<Weather> {
         let dates = d["time"].as_array().cloned().unwrap_or_default();
         for i in 0..dates.len().min(7) {
             w.daily.push(DayItem {
-                date: s(&dates[i]),
+                date: if i == 0 { "今天".into() } else { s(&dates[i]) },
                 code: d["weather_code"][i].as_i64().unwrap_or(2) as i32,
                 lo: f(&d["temperature_2m_min"][i]),
                 hi: f(&d["temperature_2m_max"][i]),
@@ -166,10 +191,10 @@ fn fetch_open_meteo(lat: f64, lon: f64, city: &str) -> Option<Weather> {
     }
     if let Some(h) = v.get("hourly") {
         let times = h["time"].as_array().cloned().unwrap_or_default();
-        // 从当前小时起 24 条（骨架版取前 24，逐时对齐细化见 MIGRATION.md）
-        for i in 0..times.len().min(24) {
+        let cur_h = s(&cur["time"]).get(11..13).and_then(|x| x.parse::<usize>().ok()).unwrap_or(0);
+        for (n, i) in (cur_h..times.len().min(cur_h + 24)).enumerate() {
             w.hourly.push(HourItem {
-                time: s(&times[i]).chars().skip(11).take(5).collect(),
+                time: if n == 0 { "现在".into() } else { format!("{}:00", s(&times[i]).get(11..13).unwrap_or("").trim_start_matches('0')) },
                 temp: f(&h["temperature_2m"][i]),
                 code: h["weather_code"][i].as_i64().unwrap_or(2) as i32,
                 precip_prob: f(&h["precipitation_probability"][i]),
@@ -196,18 +221,30 @@ fn fetch_open_meteo(lat: f64, lon: f64, city: &str) -> Option<Weather> {
 /// manual_city 空 = 自动（骨架版默认武汉兜底，系统定位见 MIGRATION.md）；填了完全覆盖（第 44 条）
 pub fn fetch(manual_city: &str) -> Option<Weather> {
     let city = if manual_city.trim().is_empty() { "武汉" } else { manual_city.trim() };
-    let (lat, lon, name) = geocode(city).unwrap_or((30.5928, 114.3055, "武汉".into()));
-    if let Some(mut w) = fetch_qingchuan(city) {
-        // 晴川缺 AQI/日出日落/UV：Open-Meteo 补充（第 66 条）
-        if let Some(sup) = fetch_open_meteo(lat, lon, &name) {
+    let (lat, lon, name) = if city == "武汉" || city == "武汉市" {
+        (30.5928, 114.3055, "武汉市".to_string())
+    } else {
+        geocode(city).unwrap_or((30.5928, 114.3055, "武汉市".into()))
+    };
+    // 晴川与 Open-Meteo 补充并行拉（C# 版串行但有缓存；并行避免首屏等两轮）
+    let (qc, sup) = std::thread::scope(|sc| {
+        let a = sc.spawn(|| fetch_qingchuan(city));
+        let b = sc.spawn(|| fetch_open_meteo(lat, lon, &name));
+        (a.join().unwrap_or(None), b.join().unwrap_or(None))
+    });
+    if let Some(mut w) = qc {
+        if let Some(sup) = sup {
             w.aqi = sup.aqi; w.uv = sup.uv;
             w.sunrise = sup.sunrise; w.sunset = sup.sunset;
+            if w.wind_dir.is_empty() { w.wind_dir = sup.wind_dir; }
+            if w.wind_scale.is_empty() { w.wind_scale = sup.wind_scale; }
             if w.hourly.is_empty() { w.hourly = sup.hourly; }
             if w.daily.is_empty() { w.daily = sup.daily; }
+            if w.advice.is_empty() { w.advice = sup.advice; }
         }
         return Some(w);
     }
-    fetch_open_meteo(lat, lon, &name)
+    sup
 }
 
 pub fn urlencode(s: &str) -> String {
