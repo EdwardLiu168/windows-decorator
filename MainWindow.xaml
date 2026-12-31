@@ -184,7 +184,7 @@
         <Border x:Name="Capsule" Width="300" Height="46"
                 HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,12,0,0"
                 CornerRadius="23" BorderThickness="1"
-                MouseLeftButtonUp="Capsule_MouseLeftButtonUp" Cursor="Hand" ClipToBounds="True">
+                MouseLeftButtonUp="Capsule_MouseLeftButtonUp" PreviewMouseLeftButtonDown="Capsule_PreviewMouseLeftButtonDown" Cursor="Hand" ClipToBounds="True">
             <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                     <GradientStop Color="#59FFFFFF" Offset="0"/>
@@ -202,7 +202,7 @@
                 </ContextMenu>
             </Border.ContextMenu>
             <Grid>
-                <Border CornerRadius="23" IsHitTestVisible="False">
+                <Border x:Name="HighlightBorder" CornerRadius="23" IsHitTestVisible="False">
                     <Border.Background>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                             <GradientStop Color="#59FFFFFF" Offset="0"/>
@@ -391,25 +391,57 @@
                                             Margin="0,2,0,0" ValueChanged="BrightnessSlider_Changed"/>
                                 </StackPanel>
                             </Grid>
+                            <TextBlock x:Name="GreetingText" Text="" Foreground="#BFE3FF"
+                                       FontSize="12" Margin="2,12,2,2"
+                                       TextTrimming="CharacterEllipsis"/>
                         </StackPanel></ScrollViewer>
 
-                        <!-- 天气详情页 -->
-                        <StackPanel x:Name="WeatherPage" Visibility="Collapsed">
-                            <StackPanel Orientation="Horizontal">
-                                <TextBlock x:Name="WeatherBigIcon" Text="☀" FontSize="44"
-                                           Foreground="#FFC53D" VerticalAlignment="Center"/>
-                                <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
-                                    <TextBlock x:Name="WeatherBigText" Text="--°C" Foreground="White"
-                                               FontSize="30" FontWeight="SemiBold"/>
-                                    <TextBlock x:Name="WeatherDetailText" Text="" Style="{StaticResource Label}"
-                                               FontSize="12"/>
+                        <!-- 天气详情页（可滚） -->
+                        <ScrollViewer x:Name="WeatherPage" Visibility="Collapsed"
+                                      VerticalScrollBarVisibility="Hidden"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <StackPanel>
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock x:Name="WeatherBigIcon" Text="☀" FontSize="44"
+                                               Foreground="#FFC53D" VerticalAlignment="Center"
+                                               RenderTransformOrigin="0.5,0.5"/>
+                                    <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
+                                        <TextBlock x:Name="WeatherBigText" Text="--°C" Foreground="White"
+                                                   FontSize="30" FontWeight="SemiBold"/>
+                                        <TextBlock x:Name="WeatherDetailText" Text="" Style="{StaticResource Label}"
+                                                   FontSize="12"/>
+                                    </StackPanel>
                                 </StackPanel>
+                                <Border x:Name="WeatherWarningBanner" Visibility="Collapsed"
+                                        Background="#4DF59E0B" CornerRadius="12"
+                                        Padding="12,8" Margin="0,12,0,0">
+                                    <TextBlock x:Name="WeatherWarningText" Text=""
+                                               Foreground="#FDE68A" FontSize="12"
+                                               TextWrapping="Wrap"/>
+                                </Border>
+                                <TextBlock Text="逐小时（可左右拖动）" Style="{StaticResource Label}" Margin="0,16,0,8"/>
+                                <ScrollViewer x:Name="HourlyScroll"
+                                              HorizontalScrollBarVisibility="Hidden"
+                                              VerticalScrollBarVisibility="Disabled">
+                                    <StackPanel>
+                                        <Canvas x:Name="HourlyCurve" Height="36"/>
+                                        <StackPanel x:Name="HourlyPanel" Orientation="Horizontal"/>
+                                    </StackPanel>
+                                </ScrollViewer>
+                                <TextBlock Text="未来七天" Style="{StaticResource Label}" Margin="0,16,0,6"/>
+                                <StackPanel x:Name="DailyPanel"/>
+                                <TextBlock Text="详情" Style="{StaticResource Label}" Margin="0,16,0,8"/>
+                                <UniformGrid x:Name="WeatherDetailGrid" Columns="2"/>
+                                <Border Background="#1AFFFFFF" CornerRadius="14"
+                                        Padding="12,9" Margin="0,8,0,4">
+                                    <StackPanel>
+                                        <TextBlock Text="💡 生活建议" Style="{StaticResource Label}"/>
+                                        <TextBlock x:Name="WeatherAdviceText" Text="" Foreground="White"
+                                                   FontSize="13" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
-                            <TextBlock Text="逐小时" Style="{StaticResource Label}" Margin="0,16,0,8"/>
-                            <StackPanel x:Name="HourlyPanel" Orientation="Horizontal"/>
-                            <TextBlock Text="未来几天" Style="{StaticResource Label}" Margin="0,16,0,6"/>
-                            <StackPanel x:Name="DailyPanel"/>
-                        </StackPanel>
+                        </ScrollViewer>
 
                         <!-- 资源详情页 -->
                         <StackPanel x:Name="ResourcePage" Visibility="Collapsed">
@@ -483,6 +515,13 @@
                                         Margin="0,6,0,0" ValueChanged="OpacitySlider_Changed"
                                        />
 
+                                <TextBlock Text="问候语" Style="{StaticResource Label}" Margin="0,20,0,8"/>
+                                <TextBlock Text="大岛底部问候（留空则按时间/天气自动生成）"
+                                           Foreground="White" FontSize="13"/>
+                                <TextBox x:Name="GreetingBox" Height="32" Margin="0,8,0,0"
+                                         Background="#2EFFFFFF" Foreground="White"
+                                         BorderThickness="0" Padding="10,5"
+                                         LostFocus="GreetingBox_LostFocus"/>
                                 <TextBlock Text="通用" Style="{StaticResource Label}" Margin="0,20,0,8"/>
                                 <CheckBox x:Name="AutoStartCheck" Content="开机自动启动"
                                           Foreground="White"

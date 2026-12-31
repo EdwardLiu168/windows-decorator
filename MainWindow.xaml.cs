@@ -19,8 +19,8 @@ public partial class MainWindow : Window
 {
     private const double CollapsedHeight = 46;
     private const double ExpandedWidth = 480;
-    private const double DetailHeight = 380;
-    private double MainHeight => _playerVisible ? 322 : 248;
+    private const double DetailHeight = 420;
+    private double MainHeight => _playerVisible ? 348 : 274;
     private const double CompactWidth = 110;
     private const double CompactHeight = 30;
 
@@ -127,6 +127,17 @@ public partial class MainWindow : Window
             System.Windows.Threading.DispatcherPriority.Loaded);
         InstallMouseHook();
         ApplySettingsToUi();
+        UpdateCapsuleClip();
+        // 音量/亮度实时同步：事件回调直接刷新滑杆（键盘改音量立刻跟随）
+        _systemControls.VolumeChanged += v => Dispatcher.BeginInvoke(() =>
+            SyncSliderValue(VolumeSlider, VolumeText, v));
+        _systemControls.BrightnessChanged += v => Dispatcher.BeginInvoke(() =>
+            SyncSliderValue(BrightnessSlider, BrightnessText, v));
+        _systemControls.StartWatching();
+        WireSmoothScroll(MainPage);
+        WireSmoothScroll(WeatherPage);
+        WireSmoothScroll(SettingsPage);
+        WireHourlyDrag();
         // RGB 滑杆事件在界面完全加载后才挂，避免初始化时触发崩溃；初始黑色
         RedSlider.ValueChanged += RgbSlider_Changed;
         GreenSlider.ValueChanged += RgbSlider_Changed;
@@ -196,6 +207,7 @@ public partial class MainWindow : Window
         LiquidGlassCheck.IsChecked = s.LiquidGlass;
         AlbumColorCheck.IsChecked = s.AlbumColor;
         CustomColorBox.Text = s.IslandColor;
+        GreetingBox.Text = s.GreetingText;
         ApplyIslandColor(s.IslandColor, s.IslandOpacity);
         BuildColorPresets();
     }
@@ -562,8 +574,10 @@ public partial class MainWindow : Window
             AppBadge.Visibility = Visibility.Collapsed;
         }
 
-        MusicNoteText.Visibility = _media is { IsPlaying: true } && _displayMode == 0
-            ? Visibility.Visible : Visibility.Collapsed;
+        if (!_expanded)
+            MusicNoteText.Visibility = _media is { IsPlaying: true } && _displayMode == 0
+                ? Visibility.Visible : Visibility.Collapsed;
+        UpdateGreeting();
         await UpdatePlayerVisibilityAsync();
         SyncSystemSliders();
         UpdateCapsuleLayout();
@@ -632,30 +646,57 @@ public partial class MainWindow : Window
         {
             WeatherText.Text = $"{_weather.City} {_weather.TempC:0}°C {_weather.Description}";
             WeatherSubText.Text = $"体感 {_weather.FeelsLikeC:0}°C · 湿度 {_weather.Humidity}%";
-            WeatherIconText.Text = _weather.Icon;
-            WeatherIconText.Foreground = Brush(_weather.IconColor);
-            WeatherCapsuleText.Text = $"{_weather.TempC:0}°C {_weather.Description}";
+            if (_weather.Warning is not null)
+            {
+                // 天气提醒推上小胶囊（优先级高于歌词），点击直达天气详情
+                WeatherIconText.Text = "⚠";
+                WeatherIconText.Foreground = Brush("#F59E0B");
+                WeatherCapsuleText.Text = _weather.Warning;
+                WeatherCapsuleText.Foreground = Brush("#FDE68A");
+            }
+            else
+            {
+                WeatherIconText.Text = _weather.Icon;
+                WeatherIconText.Foreground = Brush(_weather.IconColor);
+                WeatherCapsuleText.Text = $"{_weather.TempC:0}°C {_weather.Description}";
+                WeatherCapsuleText.Foreground = Brush("White");
+            }
             FillWeatherPage();
+            UpdateGreeting();
+            UpdateCapsuleLayout();
         }
     }
 
     private void FillWeatherPage()
     {
         if (_weather is null) return;
-        WeatherBigIcon.Text = _weather.Icon;
-        WeatherBigIcon.Foreground = Brush(_weather.IconColor);
-        WeatherBigText.Text = $"{_weather.TempC:0}°C {_weather.Description}";
+        var w = _weather;
+        WeatherBigIcon.Text = w.Icon;
+        WeatherBigIcon.Foreground = Brush(w.IconColor);
+        AnimateWeatherIcon(w.Icon);
+        WeatherBigText.Text = $"{w.TempC:0}°C {w.Description}";
         WeatherDetailText.Text =
-            $"{_weather.City} · 体感 {_weather.FeelsLikeC:0}°C · 湿度 {_weather.Humidity}% · " +
-            $"{_weather.WindDirection} {_weather.WindKmh:0} km/h";
+            $"{w.City} · {w.TodayMinC:0}°~{w.TodayMaxC:0}° · 体感 {w.FeelsLikeC:0}°C" +
+            (w.Aqi is not null ? $" · AQI {w.Aqi} {w.AqiLabel}" : "");
+        WeatherWarningBanner.Visibility =
+            w.Warning is not null ? Visibility.Visible : Visibility.Collapsed;
+        WeatherWarningText.Text = w.Warning is not null
+            ? $"⚠ {w.Warning}（本地提醒，非气象台官方预警）" : "";
+        WeatherAdviceText.Text = w.LifeAdvice;
 
+        // 逐小时卡片 + 温度曲线
         HourlyPanel.Children.Clear();
-        foreach (var h in _weather.Hourly)
+        foreach (var h in w.Hourly)
         {
             var panel = new StackPanel { Width = 52 };
             panel.Children.Add(Centered(h.Time, "#99FFFFFF", 11));
             panel.Children.Add(Centered(h.Icon, h.IconColor, 20));
             panel.Children.Add(Centered($"{h.TempC:0}°", "White", 13));
+            panel.Children.Add(Centered(
+                h.PrecipProb > 0 ? $"💧{h.PrecipProb}%" : " ",
+                "#7DD3FC", 10));
+            panel.Children.Add(Centered(
+                $"{WeatherService.WindLevel(h.WindKmh)}级", "#99FFFFFF", 10));
             HourlyPanel.Children.Add(new Border
             {
                 Background = Brush("#1AFFFFFF"), CornerRadius = new CornerRadius(12),
@@ -663,47 +704,162 @@ public partial class MainWindow : Window
                 Child = panel,
             });
         }
+        DrawHourlyCurve(w.Hourly);
 
+        // 未来七天：温度区间条按全周极值比例定位
         DailyPanel.Children.Clear();
-        foreach (var d in _weather.Daily)
+        var weekMin = w.Daily.Min(d => d.MinC);
+        var weekMax = w.Daily.Max(d => d.MaxC);
+        var span = Math.Max(1, weekMax - weekMin);
+        foreach (var d in w.Daily)
         {
             var grid = new Grid { Margin = new Thickness(0, 4, 0, 4) };
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(60) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(30) });
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.Children.Add(Cell(d.Day, "White", 13, 0));
             grid.Children.Add(Cell(d.Icon, d.IconColor, 16, 1));
-            grid.Children.Add(Cell(d.Description, "#99FFFFFF", 12, 2));
+            grid.Children.Add(Cell(
+                d.PrecipProb > 0 ? $"{d.Description} 💧{d.PrecipProb}%" : d.Description,
+                "#99FFFFFF", 12, 2));
             var range = new Grid { Width = 150, VerticalAlignment = VerticalAlignment.Center };
             range.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
             range.ColumnDefinitions.Add(new ColumnDefinition());
             range.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
             range.Children.Add(Cell($"{d.MinC:0}°", "#99FFFFFF", 12, 0));
-            var track = new Border
+            var trackCanvas = new Canvas
             {
-                Height = 5, CornerRadius = new CornerRadius(2.5),
-                Background = Brush("#26FFFFFF"), VerticalAlignment = VerticalAlignment.Center,
+                Height = 5, VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(4, 0, 4, 0),
             };
-            Grid.SetColumn(track, 1);
-            range.Children.Add(track);
+            trackCanvas.Children.Add(new Border
+            {
+                Width = 74, Height = 5, CornerRadius = new CornerRadius(2.5),
+                Background = Brush("#26FFFFFF"),
+            });
+            var fillLeft = (d.MinC - weekMin) / span * 74;
+            var fillWidth = Math.Max(6, (d.MaxC - d.MinC) / span * 74);
             var fill = new Border
             {
-                Height = 5, CornerRadius = new CornerRadius(2.5),
+                Width = fillWidth, Height = 5, CornerRadius = new CornerRadius(2.5),
                 Background = new LinearGradientBrush(
                     (Color)ColorConverter.ConvertFromString("#38BDF8"),
                     (Color)ColorConverter.ConvertFromString("#FBBF24"), 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(4, 0, 4, 0),
-                HorizontalAlignment = HorizontalAlignment.Stretch,
             };
-            Grid.SetColumn(fill, 1);
-            range.Children.Add(fill);
+            Canvas.SetLeft(fill, fillLeft);
+            trackCanvas.Children.Add(fill);
+            Grid.SetColumn(trackCanvas, 1);
+            range.Children.Add(trackCanvas);
             range.Children.Add(Cell($"{d.MaxC:0}°", "White", 12, 2));
             Grid.SetColumn(range, 3);
             grid.Children.Add(range);
             DailyPanel.Children.Add(grid);
+        }
+
+        // 详情卡片：UV/湿度/体感/风/日出日落/气压/能见度/降水/AQI
+        WeatherDetailGrid.Children.Clear();
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("☀ 紫外线",
+            $"{w.UvIndex:0} {w.UvLabel}", "#FACC15"));
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("💧 湿度",
+            $"{w.Humidity}%", "#38BDF8"));
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("🌡 体感温度",
+            $"{w.FeelsLikeC:0}°C", "#FB923C"));
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("🍃 风",
+            $"{w.WindDirection} {WeatherService.WindLevel(w.WindKmh)}级 · 阵风{w.WindGustKmh:0}km/h",
+            "#4ADE80"));
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("🌅 日出 / 日落",
+            $"{w.Sunrise} / {w.Sunset}", "#FDE68A"));
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("🧭 气压",
+            $"{w.PressureHpa:0} hPa", "#A78BFA"));
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("👁 能见度",
+            w.VisibilityKm > 0 ? $"{w.VisibilityKm:0.0} km" : "--", "#B8C5D6"));
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("☔ 降水",
+            $"概率{w.PrecipProbMax}% · 当前{w.PrecipMm:0.0}mm", "#7DD3FC"));
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("😷 空气质量",
+            w.Aqi is not null
+                ? $"AQI {w.Aqi} {w.AqiLabel}" +
+                  (w.Pm25 is not null ? $" · PM2.5 {w.Pm25:0}" : "")
+                : "暂无数据",
+            w.Aqi is >= 151 ? "#F87171" : w.Aqi is >= 101 ? "#FBBF24" : "#4ADE80"));
+        WeatherDetailGrid.Children.Add(WeatherDetailCard("☁ 云量",
+            $"{w.CloudCover}%", "#E2E8F0"));
+    }
+
+    private static Border WeatherDetailCard(string title, string value, string color)
+    {
+        var stack = new StackPanel();
+        stack.Children.Add(new TextBlock
+        {
+            Text = title, Foreground = Brush(color), FontSize = 11,
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = value, Foreground = Brush("White"), FontSize = 14,
+            FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 4, 0, 0),
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        return new Border
+        {
+            Background = Brush("#1AFFFFFF"), CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(12, 9, 12, 9), Margin = new Thickness(0, 0, 8, 8),
+            Child = stack,
+        };
+    }
+
+    private void DrawHourlyCurve(List<HourForecast> hourly)
+    {
+        HourlyCurve.Children.Clear();
+        if (hourly.Count < 2) return;
+        HourlyCurve.Width = hourly.Count * 58;
+        var min = hourly.Min(h => h.TempC);
+        var max = hourly.Max(h => h.TempC);
+        var span = Math.Max(1, max - min);
+        var points = new PointCollection();
+        for (var i = 0; i < hourly.Count; i++)
+            points.Add(new Point(i * 58 + 26,
+                30 - (hourly[i].TempC - min) / span * 24));
+        HourlyCurve.Children.Add(new Polyline
+        {
+            Points = points, Stroke = Brush("#FBBF24"), StrokeThickness = 2,
+            StrokeLineJoin = PenLineJoin.Round,
+        });
+        foreach (var point in points)
+        {
+            var dot = new Ellipse { Width = 5, Height = 5, Fill = Brush("#FDE68A") };
+            Canvas.SetLeft(dot, point.X - 2.5);
+            Canvas.SetTop(dot, point.Y - 2.5);
+            HourlyCurve.Children.Add(dot);
+        }
+    }
+
+    /// <summary>天气大图标动画：晴天慢转、雨雪上下浮动、云左右飘（GPU 合成，不占布局）。</summary>
+    private void AnimateWeatherIcon(string icon)
+    {
+        WeatherBigIcon.BeginAnimation(OpacityProperty, null);
+        WeatherBigIcon.Opacity = 1;
+        if (icon == "☀")
+        {
+            var rotate = new RotateTransform();
+            WeatherBigIcon.RenderTransform = rotate;
+            rotate.BeginAnimation(RotateTransform.AngleProperty,
+                new DoubleAnimation(0, 360, TimeSpan.FromSeconds(24))
+                { RepeatBehavior = RepeatBehavior.Forever });
+        }
+        else
+        {
+            var move = new TranslateTransform();
+            WeatherBigIcon.RenderTransform = move;
+            var vertical = icon is "☂" or "❄" or "⚡";
+            var anim = new DoubleAnimation(-3, 3, TimeSpan.FromMilliseconds(1400))
+            {
+                AutoReverse = true,
+                RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            };
+            move.BeginAnimation(
+                vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty,
+                anim);
         }
     }
 
@@ -861,6 +1017,7 @@ public partial class MainWindow : Window
         ResourcePage.Visibility = page == "resource" ? Visibility.Visible : Visibility.Collapsed;
         SettingsPage.Visibility = page == "settings" ? Visibility.Visible : Visibility.Collapsed;
         BackButton.Visibility = page == "main" ? Visibility.Collapsed : Visibility.Visible;
+        if (BackButton.Visibility == Visibility.Visible) FadeTo(BackButton, true);
         UpdateClockPlacement();
         // 子页面时隐藏左上角天气，给返回箭头让位，避免重叠冲突
         WeatherIconText.Visibility = page == "main" && _displayMode == 0
@@ -873,6 +1030,8 @@ public partial class MainWindow : Window
             WeatherCapsuleText.Opacity = 1;
         }
         SettingsButton.Visibility = page == "main" && _expanded ? Visibility.Visible : Visibility.Collapsed;
+        if (SettingsButton.Visibility == Visibility.Visible && !_animating)
+            FadeTo(SettingsButton, true);
         if (page == "resource") RefreshResourcePage();
         if (_expanded)
             AnimateTo(ExpandedWidth, page == "main" ? MainHeight : DetailHeight, 36, 8, 1);
@@ -908,6 +1067,15 @@ public partial class MainWindow : Window
     private void Capsule_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         if (_displayMode == 2) return;
+        // 岛内拖动（逐小时横拖/滚动）抬起时不切换展开/收起
+        var upPoint = e.GetPosition(Capsule);
+        if (_suppressCapsuleToggle ||
+            Math.Abs(upPoint.X - _capsuleDownPoint.X) > 6 ||
+            Math.Abs(upPoint.Y - _capsuleDownPoint.Y) > 6)
+        {
+            _suppressCapsuleToggle = false;
+            return;
+        }
         // 点在按钮/输入框/滑杆等交互控件上时不切换展开，让控件自己响应
         var node = e.OriginalSource as DependencyObject;
         while (node is not null && node != Capsule)
@@ -926,8 +1094,12 @@ public partial class MainWindow : Window
             _islandHidden = false;
             _hoverSummoned = false;
             _hoverStart = DateTime.MaxValue;
+            SetExpanded(true);
+            // 小胶囊上有天气提醒时，点击直达天气详情页
+            if (_weather?.Warning is not null) ShowPage("weather");
+            return;
         }
-        SetExpanded(!_expanded);
+        SetExpanded(false);
     }
 
     private void SetExpanded(bool expanded)
@@ -936,6 +1108,9 @@ public partial class MainWindow : Window
         _expanded = expanded;
         if (expanded)
         {
+            // 先淡出音符、齿轮等动画末段再淡入，避免过渡中在右上角重叠
+            FadeTo(MusicNoteText, false);
+            SettingsButton.Opacity = 0;
             CapsuleLyricText.Visibility = Visibility.Collapsed;
             WeatherCapsuleText.Visibility = Visibility.Visible;
             WeatherCapsuleText.BeginAnimation(OpacityProperty, null);
@@ -947,8 +1122,9 @@ public partial class MainWindow : Window
         }
         else
         {
-            SettingsButton.Visibility = Visibility.Collapsed;
-            BackButton.Visibility = Visibility.Collapsed;
+            // 齿轮/返回先淡出再收起，音符等收起完成才回来，永不重叠
+            FadeTo(SettingsButton, false);
+            FadeTo(BackButton, false);
             UpdateCapsuleLayout(animate: true);
         }
     }
@@ -991,6 +1167,7 @@ public partial class MainWindow : Window
         if (_expanded || _displayMode == 2) return;
         // 防重叠优先级：歌词 > 天气文字；歌词出现时天气文字淡出只留图标，不互相遮挡
         var wantLyric = _displayMode == 0 && _settings.Settings.LyricOnIsland &&
+                        _weather?.Warning is null &&
                         _media is { IsPlaying: true } && !string.IsNullOrEmpty(_currentLyric);
         var lyricChanged = wantLyric != _lyricMode;
         _lyricMode = wantLyric;
@@ -1091,22 +1268,17 @@ public partial class MainWindow : Window
     private void SyncSystemSliders()
     {
         if (!_expanded || _page != "main") return;
-        var fullSync = ++_sliderSyncCount % 5 == 1;
-        _syncingSliders = true;
-        try
+        var volume = _systemControls.GetVolumePercent();
+        if (volume is not null) SyncSliderValue(VolumeSlider, VolumeText, volume.Value);
+        else { VolumeSlider.IsEnabled = false; VolumeText.Text = "--%"; }
+        // 亮度靠 WMI 事件实时推送；这里只在展开时偶尔全量校准一次
+        if (++_sliderSyncCount % 10 == 1)
         {
-            var volume = _systemControls.GetVolumePercent();
-            VolumeSlider.IsEnabled = volume is not null;
-            if (volume is not null) VolumeSlider.Value = volume.Value;
-            VolumeText.Text = volume is null ? "--%" : $"{volume:0}%";
-            var brightness = fullSync
-                ? _systemControls.GetBrightnessPercent()
-                : (BrightnessSlider.IsEnabled ? BrightnessSlider.Value : (double?)null);
-            BrightnessSlider.IsEnabled = brightness is not null;
-            if (brightness is not null) BrightnessSlider.Value = brightness.Value;
-            BrightnessText.Text = brightness is null ? "--%" : $"{brightness:0}%";
+            var brightness = _systemControls.GetBrightnessPercent();
+            if (brightness is not null)
+                SyncSliderValue(BrightnessSlider, BrightnessText, brightness.Value);
+            else { BrightnessSlider.IsEnabled = false; BrightnessText.Text = "--%"; }
         }
-        finally { _syncingSliders = false; }
     }
 
     private void VolumeSlider_Changed(object sender,
@@ -1211,8 +1383,9 @@ public partial class MainWindow : Window
                 else AnimateTo(ExpandedWidth,
                     _page == "main" ? MainHeight : DetailHeight, 36, 8, 1);
             }
-            MusicNoteText.Visibility = _media is { IsPlaying: true } && mode == 0
-                ? Visibility.Visible : Visibility.Collapsed;
+            if (!_expanded)
+                MusicNoteText.Visibility = _media is { IsPlaying: true } && mode == 0
+                    ? Visibility.Visible : Visibility.Collapsed;
         }
         catch { }
     }
@@ -1260,6 +1433,7 @@ public partial class MainWindow : Window
         Capsule.CornerRadius = new CornerRadius(Math.Max(0, Lerp(_fromR, _toR, p)));
         Capsule.Margin = new Thickness(0, Lerp(_fromTop, _toTop, p), 0, 0);
         Capsule.Opacity = Math.Clamp(Lerp(_fromOpacity, _toOpacity, t), 0, 1);
+        UpdateCapsuleClip();
         UpdateWindowRegion();
 
         var contentP = Math.Clamp((t - 0.1) / 0.9, 0, 1);
@@ -1278,8 +1452,30 @@ public partial class MainWindow : Window
             Capsule.CornerRadius = new CornerRadius(_toR);
             Capsule.Margin = new Thickness(0, _toTop, 0, 0);
             Capsule.Opacity = _toOpacity;
+            UpdateCapsuleClip();
             UpdateWindowRegion();
-            if (!_expanded) ExpandedPanel.Visibility = Visibility.Collapsed;
+            if (!_expanded)
+            {
+                ExpandedPanel.Visibility = Visibility.Collapsed;
+                SettingsButton.Visibility = Visibility.Collapsed;
+                BackButton.Visibility = Visibility.Collapsed;
+                if (_media is { IsPlaying: true } && _displayMode == 0)
+                {
+                    MusicNoteText.Visibility = Visibility.Visible;
+                    MusicNoteText.BeginAnimation(OpacityProperty,
+                        new DoubleAnimation(0.45, 1.0, TimeSpan.FromMilliseconds(650))
+                        {
+                            AutoReverse = true,
+                            RepeatBehavior = RepeatBehavior.Forever,
+                            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+                        });
+                }
+            }
+            else if (_page == "main")
+            {
+                SettingsButton.Visibility = Visibility.Visible;
+                FadeTo(SettingsButton, true);
+            }
         }
     }
 
@@ -1446,21 +1642,167 @@ public partial class MainWindow : Window
         }
     }
 
-    private double _scrollTarget;
-    private bool _scrollAnimating;
+    // ---------- 平滑滚动（逐帧插值，满帧跟随） ----------
+    private readonly Dictionary<ScrollViewer, double> _scrollTargets = new();
+    private readonly HashSet<ScrollViewer> _scrollAnimating = new();
+
+    private void WireSmoothScroll(ScrollViewer viewer)
+    {
+        viewer.PreviewMouseWheel += (_, e) =>
+        {
+            // 逐小时横向区上滚轮转横向，不拦截给外层
+            var node = e.OriginalSource as DependencyObject;
+            while (node is not null && node != viewer)
+            {
+                if (node == HourlyScroll) return;
+                node = VisualTreeHelper.GetParent(node);
+            }
+            e.Handled = true;
+            var target = _scrollTargets.TryGetValue(viewer, out var t)
+                ? t : viewer.VerticalOffset;
+            target = Math.Clamp(target - e.Delta * 0.9, 0, viewer.ScrollableHeight);
+            _scrollTargets[viewer] = target;
+            if (_scrollAnimating.Add(viewer))
+                CompositionTarget.Rendering += SmoothScrollStep;
+        };
+    }
 
     private void SmoothScrollStep(object? sender, EventArgs e)
     {
-        var current = MainPage.VerticalOffset;
-        var next = current + (_scrollTarget - current) * 0.22;
-        if (Math.Abs(_scrollTarget - next) < 0.5)
+        foreach (var viewer in _scrollAnimating.ToList())
         {
-            MainPage.ScrollToVerticalOffset(_scrollTarget);
-            _scrollAnimating = false;
+            var target = Math.Clamp(_scrollTargets[viewer], 0, viewer.ScrollableHeight);
+            var next = viewer.VerticalOffset +
+                       (target - viewer.VerticalOffset) * 0.22;
+            if (Math.Abs(target - next) < 0.5)
+            {
+                viewer.ScrollToVerticalOffset(target);
+                _scrollAnimating.Remove(viewer);
+            }
+            else viewer.ScrollToVerticalOffset(next);
+        }
+        if (_scrollAnimating.Count == 0)
             CompositionTarget.Rendering -= SmoothScrollStep;
+    }
+
+    // ---------- 逐小时横向拖动 + 滚轮 ----------
+    private bool _hourlyDragging;
+    private Point _hourlyDragStart;
+    private double _hourlyStartOffset;
+
+    private void WireHourlyDrag()
+    {
+        HourlyScroll.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            _hourlyDragging = true;
+            _hourlyDragStart = e.GetPosition(HourlyScroll);
+            _hourlyStartOffset = HourlyScroll.HorizontalOffset;
+            HourlyScroll.CaptureMouse();
+        };
+        HourlyScroll.PreviewMouseMove += (_, e) =>
+        {
+            if (!_hourlyDragging) return;
+            var dx = e.GetPosition(HourlyScroll).X - _hourlyDragStart.X;
+            if (Math.Abs(dx) > 4) _suppressCapsuleToggle = true;
+            HourlyScroll.ScrollToHorizontalOffset(
+                Math.Clamp(_hourlyStartOffset - dx, 0, HourlyScroll.ScrollableWidth));
+        };
+        HourlyScroll.PreviewMouseLeftButtonUp += (_, _) =>
+        {
+            _hourlyDragging = false;
+            HourlyScroll.ReleaseMouseCapture();
+        };
+        HourlyScroll.PreviewMouseWheel += (_, e) =>
+        {
+            e.Handled = true;
+            HourlyScroll.ScrollToHorizontalOffset(Math.Clamp(
+                HourlyScroll.HorizontalOffset - e.Delta * 0.9,
+                0, HourlyScroll.ScrollableWidth));
+        };
+    }
+
+    // ---------- 岛内拖动不收起：按下位置与抬起位移 ----------
+    private Point _capsuleDownPoint;
+    private bool _suppressCapsuleToggle;
+
+    private void Capsule_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        _capsuleDownPoint = e.GetPosition(Capsule);
+        _suppressCapsuleToggle = false;
+    }
+
+    // ---------- 四角透明：圆角 Clip 随动画同步 ----------
+    private void UpdateCapsuleClip()
+    {
+        var r = Capsule.CornerRadius.TopLeft;
+        Capsule.Clip = new RectangleGeometry(
+            new Rect(0, 0, Capsule.Width, Capsule.Height), r, r);
+        HighlightBorder.CornerRadius = Capsule.CornerRadius;
+    }
+
+    // ---------- 音量/亮度滑杆同步（事件回调入口） ----------
+    private void SyncSliderValue(Slider slider, TextBlock label, double value)
+    {
+        _syncingSliders = true;
+        try
+        {
+            slider.IsEnabled = true;
+            // 用户正拖着滑杆时不回写，避免和手指打架
+            if (!slider.IsMouseCaptureWithin &&
+                Math.Abs(slider.Value - value) > 0.01) slider.Value = value;
+            label.Text = $"{value:0}%";
+        }
+        finally { _syncingSliders = false; }
+    }
+
+    // ---------- 问候语 / 提醒 ----------
+    private void GreetingBox_LostFocus(object sender, RoutedEventArgs e)
+    {
+        _settings.Settings.GreetingText = GreetingBox.Text.Trim();
+        _settings.Save();
+        UpdateGreeting();
+    }
+
+    private void UpdateGreeting()
+    {
+        var custom = _settings.Settings.GreetingText;
+        if (!string.IsNullOrWhiteSpace(custom))
+        {
+            GreetingText.Text = custom;
             return;
         }
-        MainPage.ScrollToVerticalOffset(next);
+        var now = DateTime.Now;
+        var hello = now.Hour switch
+        {
+            < 6 => "夜深了",
+            < 9 => "早上好",
+            < 12 => "上午好",
+            < 14 => "中午好",
+            < 18 => "下午好",
+            < 23 => "晚上好",
+            _ => "夜深了",
+        };
+        var tips = new List<string>();
+        if (_weather is not null)
+        {
+            if (_weather.Warning is not null) tips.Add(_weather.Warning);
+            else if (_weather.PrecipProbMax >= 50)
+                tips.Add($"今天降水概率 {_weather.PrecipProbMax}%，记得带伞");
+            else if (_weather.Aqi is >= 151)
+                tips.Add($"空气 AQI {_weather.Aqi}，出门戴口罩");
+            else if (_weather.TempC <= 5) tips.Add("天冷注意保暖");
+            else if (_weather.TempC >= 32) tips.Add("高温多喝水");
+            if (_weather.SunsetTime is { } sunset &&
+                sunset > now && sunset - now < TimeSpan.FromHours(1))
+                tips.Add($"日落 {sunset:HH:mm}");
+            else if (_weather.SunriseTime is { } sunrise &&
+                     sunrise > now && sunrise - now < TimeSpan.FromHours(1))
+                tips.Add($"日出 {sunrise:HH:mm}");
+        }
+        if (now.Hour >= 23 || now.Hour < 5) tips.Add("早点休息");
+        GreetingText.Text = tips.Count > 0
+            ? $"{hello} · {string.Join(" · ", tips)}"
+            : $"{hello}，今天也要顺利";
     }
 
     private static void PressScale(UIElement element, double target)
