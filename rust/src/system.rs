@@ -27,6 +27,7 @@ pub mod imp {
     pub fn brightness_set(_v: f32) {}
     pub fn processes(_prev: &mut std::collections::HashMap<String, (u64, std::time::Instant)>) -> Vec<ProcRow> { Vec::new() }
     pub fn storage() -> Option<(f32, String)> { None }
+    pub fn gpu_percent() -> Option<f32> { None }
     pub fn single_instance() -> bool { true }
     pub fn autostart_get() -> bool { false }
     pub fn autostart_set(_on: bool) {}
@@ -437,6 +438,50 @@ pub mod imp {
                 }
                 Err(e) => eprintln!("[brightness] ExecMethod failed: {e:?} target={snapped}"),
             }
+        }
+    }
+
+    /// GPU 占用（对照 C# GetGpuPercent）：PDH GPU Engine engtype_3D 实例求和。
+    /// 查询句柄进程级缓存，首次 collect 只建基线返回 0。
+    pub fn gpu_percent() -> Option<f32> {
+        use std::sync::Mutex;
+        use windows::Win32::System::Performance::*;
+        static QUERY: Mutex<Option<(isize, isize)>> = Mutex::new(None);
+        unsafe {
+            let mut guard = QUERY.lock().ok()?;
+            if guard.is_none() {
+                let mut query: isize = 0;
+                if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 { return None; }
+                let mut counter: isize = 0;
+                let path = wide(r"\GPU Engine(*)\Utilization Percentage");
+                if PdhAddEnglishCounterW(query, PCWSTR(path.as_ptr()), 0, &mut counter) != 0 {
+                    return None;
+                }
+                *guard = Some((query, counter));
+                let _ = PdhCollectQueryData(query);
+                return Some(0.0);
+            }
+            let (query, counter) = guard.unwrap();
+            if PdhCollectQueryData(query) != 0 { return None; }
+            let mut buf_size = 0u32;
+            let mut count = 0u32;
+            let _ = PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE,
+                &mut buf_size, &mut count, None);
+            if buf_size == 0 || count == 0 { return Some(0.0); }
+            let mut buf = vec![0u8; buf_size as usize];
+            let items = buf.as_mut_ptr() as *mut PDH_FMT_COUNTERVALUE_ITEM_W;
+            if PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE,
+                &mut buf_size, &mut count, Some(items)) != 0 { return None; }
+            let mut sum = 0.0f64;
+            for i in 0..count as usize {
+                let item = &*items.add(i);
+                if item.FmtValue.CStatus != 0 { continue; }
+                let name = item.szName.to_string().unwrap_or_default();
+                if name.contains("engtype_3D") {
+                    sum += item.FmtValue.Anonymous.doubleValue;
+                }
+            }
+            Some(sum.clamp(0.0, 100.0) as f32)
         }
     }
 

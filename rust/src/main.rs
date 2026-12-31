@@ -90,6 +90,8 @@ struct App {
     prev_left: bool,
     passthrough: bool,
     hist_cpu: Vec<f32>,
+    hist_gpu: Vec<f32>,
+    gpu_pct: Option<f32>,
     hist_mem: Vec<f32>,
     hist_at: Option<Instant>,
     storage_pct: f32,
@@ -374,6 +376,8 @@ impl App {
             prev_left: false,
             passthrough: false,
             hist_cpu: Vec::new(),
+            hist_gpu: Vec::new(),
+            gpu_pct: None,
             hist_mem: Vec::new(),
             hist_at: None,
             storage_pct: 0.0,
@@ -1389,7 +1393,7 @@ impl eframe::App for App {
 
                 // 电源通知（82/84）：展开/紧凑态也推（旧版只画在小胶囊，
                 // 展开时插拔通知被吞、3.5s 后过期消失，看起来弹窗没了）
-                if (compact || p >= 0.65) && self.power_notice.is_some() {
+                if compact && self.power_notice.is_some() {
                     self.draw_power_notice_overlay(ui, island);
                 }
                 if !self.s.first_run_done && self.expanded {
@@ -1607,8 +1611,7 @@ impl App {
                    if resp.hovered() { Color32::WHITE }
                    else { Color32::from_rgba_unmultiplied(255, 255, 255, 153) });
             if resp.clicked() { self.page = Page::Main; }
-            p.text(pos2(content.center().x, cy), Align2::CENTER_CENTER,
-                   format!("{:02}:{:02}", d.hour, d.minute), digits(15.0), Color32::WHITE);
+            self.top_center(ui, content, cy, &d);
         } else {
             if let Some(wx) = self.weather.clone() {
                 let kind = weather_kind(wx.code, night);
@@ -1620,8 +1623,7 @@ impl App {
                        format!("{}°C", wx.temp.round() as i32),
                        bold(13.0), Color32::WHITE);
             }
-            p.text(pos2(content.center().x, cy), Align2::CENTER_CENTER,
-                   format!("{:02}:{:02}", d.hour, d.minute), digits(15.0), Color32::WHITE);
+            self.top_center(ui, content, cy, &d);
         }
         // 右：日期/农历/星期/节日 + 电量（只在大岛，第 77/80 条）
         let mut rx = content.max.x;
@@ -1639,6 +1641,30 @@ impl App {
             p.text(pos2(rx, cy - 8.0), Align2::RIGHT_CENTER, line1, font(12.0), Color32::WHITE);
             p.text(pos2(rx, cy + 9.0), Align2::RIGHT_CENTER, line2, font(11.0),
                    Color32::from_rgb(0xAA, 0xB4, 0xC4));
+        }
+    }
+
+    fn top_center(&mut self, ui: &mut egui::Ui, content: Rect, cy: f32, d: &calendar::DateTime) {
+        let p = ui.painter().clone();
+        if let Some((notice, at)) = self.power_notice.clone() {
+            let t = at.elapsed().as_secs_f32();
+            let alpha = if t > 3.2 { ((3.5 - t) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
+            let pop = if t < 0.35 {
+                let x = t / 0.35;
+                1.0 + 0.12 * (x * std::f32::consts::PI).sin() * (1.0 - x)
+            } else { 1.0 };
+            let tw = text_w(&p, &notice, font(14.0));
+            let cx = content.center().x;
+            ui.set_opacity(alpha);
+            let ac = self.power_ac.unwrap_or(false);
+            let pct = self.power_cached().map(|(_, v)| v).unwrap_or(0);
+            self.draw_battery_tex(ui, pos2(cx - tw / 2.0 - 16.0, cy), 26.0 * pop, ac, pct);
+            p.text(pos2(cx - tw / 2.0 + 2.0, cy), Align2::LEFT_CENTER, &notice,
+                   font(14.0), Color32::WHITE);
+            ui.set_opacity(1.0);
+        } else {
+            p.text(pos2(content.center().x, cy), Align2::CENTER_CENTER,
+                   format!("{:02}:{:02}", d.hour, d.minute), digits(15.0), Color32::WHITE);
         }
     }
 
@@ -1704,7 +1730,7 @@ impl App {
                 else { -(((phase - 0.8) * 40.0) as f32).min(tw + 32.0) }
             } else { 0.0 };
             if avail > 24.0 {
-                for k in 0..2 {
+                for k in 0..if tw > avail { 2 } else { 1 } {
                     pc.text(pos2(tx + off + k as f32 * (tw + 32.0), row.min.y + 12.0),
                             Align2::LEFT_CENTER, &self.media.title, bold(17.0), Color32::WHITE);
                 }
@@ -1881,8 +1907,11 @@ impl App {
         }
         if self.hist_at.map(|t| t.elapsed() > Duration::from_secs(1)).unwrap_or(true) {
             self.hist_at = Some(Instant::now());
+            self.gpu_pct = system::gpu_percent();
             self.hist_cpu.push(self.cpu_pct);
             self.hist_mem.push(self.mem_pct);
+            self.hist_gpu.push(self.gpu_pct.unwrap_or(0.0));
+            if self.hist_gpu.len() > 40 { self.hist_gpu.remove(0); }
             if self.hist_cpu.len() > 40 { self.hist_cpu.remove(0); }
             if self.hist_mem.len() > 40 { self.hist_mem.remove(0); }
             if let Some((pct, text)) = system::storage() {
@@ -2309,37 +2338,36 @@ impl App {
         let accent = self.accent();
         p.text(pos2(content.min.x + 4.0, content.min.y + 68.0), Align2::LEFT_CENTER,
                "资源占用", bold(17.0), Color32::WHITE);
+        // 三卡 CPU/RAM/GPU（对照 C# UsageCard：名左值右、曲线+面积填充、色蓝/紫/绿）
         let cards = [
-            ("CPU", self.cpu_pct, format!("{:.0}%", self.cpu_pct), Color32::from_rgb(0x38, 0xBD, 0xF8)),
-            ("内存", self.mem_pct, self.mem_text.clone(), Color32::from_rgb(0x4A, 0xDE, 0x80)),
-            ("存储", self.storage_pct, self.storage_text.clone(), Color32::from_rgb(0xFF, 0xC5, 0x3D)),
+            ("CPU", format!("{:.0}%", self.cpu_pct), Color32::from_rgb(0x38, 0xBD, 0xF8), &self.hist_cpu),
+            ("RAM", format!("{:.0}%", self.mem_pct), Color32::from_rgb(0xA7, 0x8B, 0xFA), &self.hist_mem),
+            ("GPU", self.gpu_pct.map(|v| format!("{v:.0}%")).unwrap_or_else(|| "—".into()),
+             Color32::from_rgb(0x4A, 0xDE, 0x80), &self.hist_gpu),
         ];
-        let card_w = (content.width() - 8.0 - 20.0) / 3.0;
-        for (i, (name, pct, val, col)) in cards.iter().enumerate() {
+        let card_w = (content.width() - 8.0 - 12.0) / 3.0;
+        for (i, (name, val, col, hist)) in cards.iter().enumerate() {
             let r = Rect::from_min_size(
-                pos2(content.min.x + 4.0 + i as f32 * (card_w + 10.0), content.min.y + 92.0),
+                pos2(content.min.x + 4.0 + i as f32 * (card_w + 6.0), content.min.y + 92.0),
                 vec2(card_w, 84.0));
-            p.rect_filled(r, Rounding::same((14.0) as u8),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 20));
-            p.text(r.min + vec2(14.0, 20.0), Align2::LEFT_CENTER, *name,
-                   font(12.0), Color32::from_rgb(0xAA, 0xB4, 0xC4));
-            p.text(r.min + vec2(14.0, 46.0), Align2::LEFT_CENTER, val,
-                   bold(18.0), Color32::WHITE);
-            // sparkline 历史曲线（C# 资源卡）
-            let hist = if i == 0 { &self.hist_cpu } else if i == 1 { &self.hist_mem } else { &self.hist_cpu };
-            if hist.len() > 1 && i < 2 {
-                let area = Rect::from_min_size(r.min + vec2(10.0, 56.0), vec2(card_w - 20.0, 22.0));
+            p.rect_filled(r, Rounding::same(12),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 26));
+            p.text(r.min + vec2(10.0, 16.0), Align2::LEFT_CENTER, *name,
+                   font(12.0), Color32::from_rgba_unmultiplied(255, 255, 255, 204));
+            p.text(pos2(r.max.x - 10.0, r.min.y + 16.0), Align2::RIGHT_CENTER, val,
+                   bold(13.0), Color32::WHITE);
+            if hist.len() > 1 {
+                let area = Rect::from_min_size(r.min + vec2(10.0, 34.0), vec2(card_w - 20.0, 40.0));
+                let maxv = hist.iter().fold(1.0f32, |a, v| a.max(*v));
                 let pts: Vec<Pos2> = hist.iter().enumerate().map(|(k, v)| {
                     pos2(area.min.x + area.width() * k as f32 / 39.0,
-                         area.max.y - area.height() * (v / 100.0).clamp(0.0, 1.0))
+                         area.max.y - 2.0 - (area.height() - 6.0) * v / maxv)
                 }).collect();
-                p.add(egui::Shape::line(pts, Stroke::new(1.8, *col)));
-            } else {
-                let bar = Rect::from_min_size(r.min + vec2(14.0, 66.0), vec2(card_w - 28.0, 6.0));
-                p.rect_filled(bar, Rounding::same((3.0) as u8),
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 36));
-                p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * pct / 100.0, 6.0)),
-                    Rounding::same((3.0) as u8), *col);
+                let mut fill = pts.clone();
+                fill.push(pos2(pts[pts.len() - 1].x, area.max.y));
+                fill.push(pos2(pts[0].x, area.max.y));
+                p.add(egui::Shape::convex_polygon(fill, with_alpha(*col, 0.18), Stroke::NONE));
+                p.add(egui::Shape::line(pts, Stroke::new(2.0, *col)));
             }
         }
         // 排序按钮 + 岛内弹层（第 47/59/68/81 条骨架；进程列表移植见 MIGRATION）
