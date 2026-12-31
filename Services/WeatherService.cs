@@ -267,10 +267,10 @@ public sealed class WeatherService
         if (string.IsNullOrWhiteSpace(advice))
             advice = LifeAdvice(temp, 0, daily.FirstOrDefault()?.PrecipProb ?? 0, null, 0, windKmh);
 
-        // 逐小时/逐日缺失时用 Open-Meteo 补齐展示层，实况与预警仍以晴川为准
+        // 66：晴川无 AQI/日出日落/UV 等字段，总是拉 Open-Meteo 补充（其内部有缓存），
+        // 实况与预警仍以晴川为准；补充失败也不影响晴川主数据
         WeatherInfo? supplement = null;
-        if (hourly.Count == 0 || daily.Count == 0)
-            supplement = await GetOpenMeteoAsync();
+        try { supplement = await GetOpenMeteoAsync(); } catch { }
         if (hourly.Count == 0 && supplement is not null) hourly = supplement.Hourly;
         if (daily.Count == 0 && supplement is not null) daily = supplement.Daily;
 

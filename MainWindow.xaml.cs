@@ -574,7 +574,6 @@ public partial class MainWindow : Window
                 _media.Title, _media.Artist, displayPosition);
             SetMarqueeText(SongTitleText, SongTitleCanvas, _media.Title, 7, loop: true);
             SongArtistText.Text = _media.Artist;
-            LyricText.Text = _currentLyric ?? "（暂无歌词）";
             MediaAppText.Text = _media.AppName;
             if (_lastPlaying != _media.IsPlaying)
             {
@@ -1710,6 +1709,7 @@ public partial class MainWindow : Window
     {
         _settings.Settings.LyricOnIsland = !_settings.Settings.LyricOnIsland;
         _settings.Save();
+        ApplyAccent();
         _ = RefreshFastAsync();
     }
 
@@ -1969,6 +1969,13 @@ public partial class MainWindow : Window
     }
 
     // ---------- 问候语 / 提醒 ----------
+    private void GreetingBox_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        if (GreetingPlaceholder is not null)
+            GreetingPlaceholder.Visibility = string.IsNullOrEmpty(GreetingBox.Text)
+                ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     private void GreetingBox_LostFocus(object sender, RoutedEventArgs e)
     {
         _settings.Settings.GreetingText = GreetingBox.Text.Trim();
@@ -2044,6 +2051,12 @@ public partial class MainWindow : Window
     {
         if (SortPopupCard.Visibility == Visibility.Visible)
         { SortPopupCard.Visibility = Visibility.Collapsed; return; }
+        SortPopupCard.Background = new SolidColorBrush(Color.FromArgb(0xF2,
+            _currentIslandColor.R, _currentIslandColor.G, _currentIslandColor.B));
+        SortCpuButton.Background = _sortByCpu
+            ? (Brush)Resources["AccentBrush"] : Brush("#2EFFFFFF");
+        SortMemButton.Background = !_sortByCpu
+            ? (Brush)Resources["AccentBrush"] : Brush("#2EFFFFFF");
         SortPopupCard.Visibility = Visibility.Visible;
         // 47：弹层弹簧弹出（过冲回稳），与岛弹性一致
         SortPopupScale.BeginAnimation(ScaleTransform.ScaleXProperty,
@@ -2209,13 +2222,20 @@ public partial class MainWindow : Window
             Resources["AccentBrush"] = new SolidColorBrush(accent);
         GreetingText.Foreground = new SolidColorBrush(accent);
         MusicNoteText.Foreground = new SolidColorBrush(accent);
-        // 62：词按钮开=强调色药丸底+白字加粗，关=透明底+灰字，不只靠颜色区分
+        // 67：词按钮开=实心强调色药丸+圆点+对比字，关=描边药丸+暗字无圆点，一眼可辨
         var lyricOn = _settings.Settings.LyricOnIsland;
-        LyricToggleButton.Background = lyricOn
+        var lum = 0.299 * accent.R + 0.587 * accent.G + 0.114 * accent.B;
+        var onFg = lum > 150 ? Brushes.Black : Brushes.White;
+        LyricTogglePill.Background = lyricOn
             ? new SolidColorBrush(accent) : Brushes.Transparent;
-        LyricToggleButton.Foreground = lyricOn
-            ? Brushes.White : new SolidColorBrush(Color.FromRgb(0x99,0x99,0x99));
-        LyricToggleButton.FontWeight = lyricOn ? FontWeights.Bold : FontWeights.Normal;
+        LyricTogglePill.BorderBrush = lyricOn
+            ? new SolidColorBrush(accent)
+            : new SolidColorBrush(Color.FromArgb(0x55, 255, 255, 255));
+        LyricToggleDot.Visibility = lyricOn ? Visibility.Visible : Visibility.Collapsed;
+        LyricToggleDot.Fill = onFg;
+        LyricToggleGlyph.Foreground = lyricOn
+            ? onFg : new SolidColorBrush(Color.FromArgb(0x99, 255, 255, 255));
+        LyricToggleGlyph.FontWeight = lyricOn ? FontWeights.Bold : FontWeights.Normal;
     }
 
     // 57：强调色保底对比度——太淡就加深饱和，开关轨道/滑杆永远可辨
@@ -2258,42 +2278,51 @@ public partial class MainWindow : Window
     private void SetMarqueeText(TextBlock text, Canvas canvas, string value,
         double durationSeconds, bool loop)
     {
-        // 45：放不下才横向滚动，首尾停顿；同文本不重复启动画防抖
-        var key = value + "|" + loop;
-        if (text.Text == value && _marqueeKeys.TryGetValue(text, out var old) &&
-            old == key) return;
-        _marqueeKeys[text] = key;
-        text.Text = loop ? value + "    " + value : value; // 56 双份无缝循环
-        text.BeginAnimation(Canvas.LeftProperty, null);
-        Canvas.SetLeft(text, 0);
+        // 56重做：去重只看 key（旧代码拿双份文本和单份比，永远不等，
+        // 每秒刷新都重启动画，看起来就是滚一下跳回开头）。
         var available = canvas.ActualWidth > 10 ? canvas.ActualWidth
             : canvas == CapsuleLyricCanvas ? 300 : 150;
+        var key = value + "|" + loop + "|" + Math.Round(available / 20);
+        if (_marqueeKeys.TryGetValue(text, out var old) && old == key) return;
+        _marqueeKeys[text] = key;
+        text.BeginAnimation(Canvas.LeftProperty, null);
+        Canvas.SetLeft(text, 0);
         var width = MeasureTextWidth(value, text.FontSize,
             text.FontWeight == FontWeights.SemiBold);
-        var overflow = width - available + 6;
-        if (overflow <= 4) { text.Text = value; return; }
+        if (width - available + 6 <= 4) { text.Text = value; return; }
         if (loop)
         {
-            // 56：按双份文本实测宽度的一半滚动，尾接首严丝合缝无跳变
+            // 尾接首：双份文本+空格间隔，滚完一份宽度恰好与起点重合，无缝循环
+            text.Text = value + "        " + value;
             text.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            overflow = text.DesiredSize.Width / 2;
+            var half = text.DesiredSize.Width / 2;
+            // 恒速约 45px/s，长标题不飞快、短标题不拖沓；首停 0.8s
+            var scrollSec = Math.Max(2.5, half / 45.0);
+            var total = scrollSec + 0.8;
+            var frames = new DoubleAnimationUsingKeyFrames
+            {
+                Duration = TimeSpan.FromSeconds(total),
+                RepeatBehavior = RepeatBehavior.Forever,
+            };
+            frames.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            frames.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(0.8))));
+            frames.KeyFrames.Add(new LinearDoubleKeyFrame(-half, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(total))));
+            text.BeginAnimation(Canvas.LeftProperty, frames);
+            return;
         }
-        var total = Math.Max(1.2, durationSeconds);
-        var frames = new DoubleAnimationUsingKeyFrames
+        text.Text = value;
+        var overflow = width - available + 6;
+        var total2 = Math.Max(1.2, durationSeconds);
+        var frames2 = new DoubleAnimationUsingKeyFrames
         {
-            Duration = TimeSpan.FromSeconds(total),
-            RepeatBehavior = loop ? RepeatBehavior.Forever : new RepeatBehavior(1),
+            Duration = TimeSpan.FromSeconds(total2),
+            RepeatBehavior = new RepeatBehavior(1),
         };
-        frames.KeyFrames.Add(new LinearDoubleKeyFrame(0,
-            KeyTime.FromPercent(0)));
-        frames.KeyFrames.Add(new LinearDoubleKeyFrame(0,
-            KeyTime.FromPercent(loop ? 0.12 : 0.08)));
-        frames.KeyFrames.Add(new LinearDoubleKeyFrame(-overflow,
-            KeyTime.FromPercent(loop ? 1 : 0.92)));
-        if (!loop)
-            frames.KeyFrames.Add(new LinearDoubleKeyFrame(-overflow,
-                KeyTime.FromPercent(1)));
-        text.BeginAnimation(Canvas.LeftProperty, frames);
+        frames2.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(0)));
+        frames2.KeyFrames.Add(new LinearDoubleKeyFrame(0, KeyTime.FromPercent(0.08)));
+        frames2.KeyFrames.Add(new LinearDoubleKeyFrame(-overflow, KeyTime.FromPercent(0.92)));
+        frames2.KeyFrames.Add(new LinearDoubleKeyFrame(-overflow, KeyTime.FromPercent(1)));
+        text.BeginAnimation(Canvas.LeftProperty, frames2);
     }
 
     private void LogicSetting_Changed(object sender, RoutedEventArgs e)

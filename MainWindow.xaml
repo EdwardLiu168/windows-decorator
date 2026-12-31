@@ -358,11 +358,24 @@
                                         <Rectangle Canvas.Left="20" Canvas.Top="5" Width="5" Height="18" RadiusX="2.5" RadiusY="2.5" Fill="White"/>
                                     </Canvas>
                                 </Button>
-                                <Button x:Name="LyricToggleButton" Grid.Column="3" Content="词"
+                                <Button x:Name="LyricToggleButton" Grid.Column="3"
                                         Style="{StaticResource PlainIconButton}"
-                                        FontFamily="Microsoft YaHei UI" FontSize="20" FontWeight="SemiBold"
-                                        ToolTip="歌词显示到小岛" HorizontalAlignment="Center"
-                                        Click="LyricToggle_Click" Padding="10,2"/>
+                                        FontFamily="Microsoft YaHei UI" FontSize="18" FontWeight="SemiBold"
+                                        ToolTip="歌词显示到小岛：开=实心药丸+圆点，关=描边暗字"
+                                        HorizontalAlignment="Center"
+                                        Click="LyricToggle_Click" Padding="0">
+                                    <Border x:Name="LyricTogglePill" CornerRadius="14" Padding="12,3"
+                                            Background="Transparent" BorderBrush="#55FFFFFF" BorderThickness="1.2">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Ellipse x:Name="LyricToggleDot" Width="7" Height="7"
+                                                     Fill="White" VerticalAlignment="Center"
+                                                     Margin="0,0,6,0" Visibility="Collapsed"/>
+                                            <TextBlock x:Name="LyricToggleGlyph" Text="词"
+                                                       Foreground="#99FFFFFF" FontSize="17"
+                                                       FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Border>
+                                </Button>
                                 </Grid>
                             </Grid>
                             <Grid Margin="10,10,10,0" Visibility="Collapsed">
@@ -522,19 +535,22 @@
                                             Cursor="Hand" Click="SortButton_Click"/>
                                 </Grid>
                             </Grid>
+                            <Grid>
+                            <StackPanel x:Name="TopProcessesPanel"/>
                             <Border x:Name="SortPopupCard" Visibility="Collapsed" HorizontalAlignment="Right"
-                                    Background="#E62A2A33" CornerRadius="16" BorderBrush="{DynamicResource AccentBrush}"
+                                    VerticalAlignment="Top" Panel.ZIndex="10"
+                                    Background="#F21E1E26" CornerRadius="16" BorderBrush="#66FFFFFF"
                                     BorderThickness="1" Padding="6" Margin="0,0,0,6"
                                     RenderTransformOrigin="0.85,0">
                                 <Border.RenderTransform><ScaleTransform x:Name="SortPopupScale" ScaleX="0.7" ScaleY="0.7"/></Border.RenderTransform>
                                 <StackPanel Width="140">
-                                    <Button Content="按 CPU" Style="{StaticResource PillButton}" Padding="12,7"
+                                    <Button x:Name="SortCpuButton" Content="按 CPU" Style="{StaticResource PillButton}" Padding="12,7"
                                             HorizontalContentAlignment="Left" Click="SortCpu_Click"/>
-                                    <Button Content="按内存" Style="{StaticResource PillButton}" Padding="12,7" Margin="0,4,0,0"
+                                    <Button x:Name="SortMemButton" Content="按内存" Style="{StaticResource PillButton}" Padding="12,7" Margin="0,4,0,0"
                                             HorizontalContentAlignment="Left" Click="SortMem_Click"/>
                                 </StackPanel>
                             </Border>
-                            <StackPanel x:Name="TopProcessesPanel"/>
+                            </Grid>
                         </StackPanel>
 
                         <!-- 设置页 -->
@@ -579,12 +595,12 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="CustomColorBox" Grid.Column="0" Height="32"
+                                    <TextBox x:Name="CustomColorBox" Grid.Column="0" Height="38" MinHeight="38" VerticalContentAlignment="Center"
                                              Text="#1A1A20" Background="#2EFFFFFF" Foreground="White"
                                              BorderThickness="0" Padding="10,5"
                                             />
                                     <Button x:Name="ApplyColorButton" Style="{StaticResource PillButton}" Grid.Column="1" Content="应用颜色" Margin="10,0,0,0"
-                                            Padding="14,5" Background="#3B82F6" Foreground="White"
+                                            Padding="14,9" Background="#3B82F6" Foreground="White"
                                             BorderThickness="0" Cursor="Hand" Click="ApplyColor_Click"
                                            />
                                 </Grid>
@@ -599,15 +615,22 @@
                                         Margin="0,6,0,0" ValueChanged="OpacitySlider_Changed"
                                        />
 
-                                <TextBlock Text="个性签名" Style="{StaticResource Label}" Margin="0,20,0,8"/>
-                                <TextBlock Text="大岛底部个性签名（留空则按时间/天气自动推送问候）"
-                                           Foreground="White" FontSize="13"/>
+                                <TextBlock Text="个性签名（留空则按时间/天气自动推送问候）"
+                                           Foreground="White" FontSize="13" Margin="0,20,0,0"/>
                                 <Border CornerRadius="16" Margin="0,8,0,0" Background="#1AFFFFFF"
                                         BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1">
-                                    <TextBox x:Name="GreetingBox" Height="36" Padding="14,8"
-                                             Background="Transparent" Foreground="White"
-                                             BorderThickness="0" CaretBrush="White"
-                                             LostFocus="GreetingBox_LostFocus"/>
+                                    <Grid>
+                                        <TextBlock x:Name="GreetingPlaceholder" Text="输入你的个性签名…"
+                                                   Foreground="#77FFFFFF" FontSize="13"
+                                                   Margin="15,0,0,0" VerticalAlignment="Center"
+                                                   IsHitTestVisible="False"/>
+                                        <TextBox x:Name="GreetingBox" Height="38" Padding="14,8"
+                                                 Background="Transparent" Foreground="White"
+                                                 BorderThickness="0" CaretBrush="White"
+                                                 VerticalContentAlignment="Center"
+                                                 TextChanged="GreetingBox_TextChanged"
+                                                 LostFocus="GreetingBox_LostFocus"/>
+                                    </Grid>
                                 </Border>
                                 <TextBlock Text="展开与位置" Style="{StaticResource Label}" Margin="0,20,0,8"/>
                                 <CheckBox x:Name="HoverExpandCheck" Content="悬停展开（关=点击展开）"
