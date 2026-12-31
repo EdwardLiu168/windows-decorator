@@ -1,5 +1,7 @@
 # Windows Decorator
 
+> **2027-01-01 起换 Rust 地基**：本目录 C# 版为参照保留（91 条迭代成果，不删除，建议打 tag `csharp-v0.6`）；Rust 版在 [`rust/`](rust/)，逐条对照移植见 [`rust/MIGRATION.md`](rust/MIGRATION.md)。
+
 为大陆用户优化的 Windows 桌面界面：灵动岛 + 可深度自定义 Dock（Dock 开发中）。
 
 ![status](https://img.shields.io/badge/status-v0.6%20开发中-blue)
