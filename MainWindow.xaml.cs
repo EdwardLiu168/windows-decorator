@@ -19,8 +19,8 @@ public partial class MainWindow : Window
 {
     private const double CollapsedHeight = 46;
     private const double ExpandedWidth = 480;
-    private const double DetailHeight = 420;
-    private double MainHeight => _playerVisible ? 348 : 274;
+    private const double DetailHeight = 432;
+    private double MainHeight => _playerVisible ? 360 : 286;
     private const double CompactWidth = 110;
     private const double CompactHeight = 30;
 
@@ -1214,6 +1214,7 @@ public partial class MainWindow : Window
         SettingsButton.Visibility = page == "main" && _expanded ? Visibility.Visible : Visibility.Collapsed;
         if (SettingsButton.Visibility == Visibility.Visible && !_animating)
             FadeTo(SettingsButton, true);
+        if (page != "resource") SortPopupCard.Visibility = Visibility.Collapsed;
         if (page == "resource") RefreshResourcePage();
         if (_expanded)
             AnimateTo(ExpandedWidth, page == "main" ? MainHeight : DetailHeight, 36, 8, 1);
@@ -1314,6 +1315,10 @@ public partial class MainWindow : Window
             WeatherCapsuleText.BeginAnimation(OpacityProperty, null);
             WeatherCapsuleText.Opacity = 1;
             InnerGrid.Margin = new Thickness(18, 10, 18, 12);
+            // 79：展开时顶部栏加高，日期两行+电量圆环完整显示不截断
+            TopBarGrid.BeginAnimation(HeightProperty,
+                new DoubleAnimation(42, TimeSpan.FromMilliseconds(240))
+                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
             ExpandedPanel.Visibility = Visibility.Visible;
             ShowPage("main");
             AnimateTo(ExpandedWidth, MainHeight, 36, 8, 1);
@@ -1323,7 +1328,13 @@ public partial class MainWindow : Window
             // 齿轮/返回先淡出再收起，音符等收起完成才回来，永不重叠
             FadeTo(SettingsButton, false);
             FadeTo(BackButton, false);
-            FadeTo(TopInfoPanel, false);
+            // 80：日期/电量只在大岛，收起瞬间立刻隐藏，绝不漏到小胶囊与歌词重叠
+            TopInfoPanel.BeginAnimation(OpacityProperty, null);
+            TopInfoPanel.Opacity = 0;
+            TopInfoPanel.Visibility = Visibility.Collapsed;
+            TopBarGrid.BeginAnimation(HeightProperty,
+                new DoubleAnimation(24, TimeSpan.FromMilliseconds(200))
+                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
             UpdateCapsuleLayout(animate: true);
         }
     }
@@ -1364,6 +1375,10 @@ public partial class MainWindow : Window
     private void UpdateCapsuleLayout(bool animate = false)
     {
         if (_expanded || _displayMode == 2) return;
+        // 80：小胶囊永不显示日期/电量（防淡出动画被打断残留）
+        TopInfoPanel.BeginAnimation(OpacityProperty, null);
+        TopInfoPanel.Opacity = 0;
+        TopInfoPanel.Visibility = Visibility.Collapsed;
         // 防重叠优先级：歌词 > 天气文字；歌词出现时天气文字淡出只留图标，不互相遮挡
         var wantLyric = _displayMode == 0 && _settings.Settings.LyricOnIsland &&
                         (!_settings.Settings.WarningTopPriority || ActiveWarning is null) &&
@@ -2004,6 +2019,18 @@ public partial class MainWindow : Window
 
     private void Capsule_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
+        // 81：排序弹层开着时，点岛内其他地方收回（点排序按钮本身走开关逻辑，点选项走选中关闭）
+        if (SortPopupCard.Visibility == Visibility.Visible)
+        {
+            var node = e.OriginalSource as DependencyObject;
+            var inside = false;
+            while (node is not null && node != Capsule)
+            {
+                if (node == SortPopupCard || node == SortButton) { inside = true; break; }
+                node = VisualTreeHelper.GetParent(node);
+            }
+            if (!inside) SortPopupCard.Visibility = Visibility.Collapsed;
+        }
         _capsuleDownPoint = e.GetPosition(Capsule);
         _suppressCapsuleToggle = false;
         // 50/54：拖动改横向位置（开关可关）；只在收起胶囊上拖，避免和岛内操作打架
@@ -2382,12 +2409,33 @@ public partial class MainWindow : Window
         var brush = new SolidColorBrush(ringColor);
         BatteryFullRing.Stroke = brush;
         BatteryArc.Stroke = brush;
-        BatteryBolt.Visibility = _batteryCharging
+        BatteryChargeArc.Stroke = brush;
+        foreach (var dot in BatteryDots.Children.OfType<Ellipse>())
+            dot.Fill = brush;
+        // 79 照 Edward 样本：充电=左粗 C 弧+右 5 圆点+大闪电（无百分比/无灰轨道）；
+        // 非充电=灰轨道完整圆环+顶部顺时针进度弧+中间百分比。插拔由每秒刷新实时切换。
+        BatteryChargeGroup.Visibility = _batteryCharging
             ? Visibility.Visible : Visibility.Collapsed;
+        BatteryTrack.Visibility = _batteryCharging
+            ? Visibility.Collapsed : Visibility.Visible;
         BatteryPercentText.Visibility = _batteryCharging
             ? Visibility.Collapsed : Visibility.Visible;
         BatteryPercentText.Text = $"{_batteryPercent}%";
-        // 圆环弧线：顶部起顺时针，半径 15（36 画布中心 18,18）
+        if (_batteryCharging)
+        {
+            BatteryFullRing.Visibility = Visibility.Collapsed;
+            BatteryArc.Visibility = Visibility.Collapsed;
+            // C 弧：半径 17、中心 (20,20)，从右上 50° 逆时针绕左到右下 130°
+            var a0 = 50 * Math.PI / 180;
+            var a1 = 130 * Math.PI / 180;
+            var start = new Point(20 + 17 * Math.Sin(a0), 20 - 17 * Math.Cos(a0));
+            var end = new Point(20 + 17 * Math.Sin(a1), 20 - 17 * Math.Cos(a1));
+            var figure = new PathFigure { StartPoint = start };
+            figure.Segments.Add(new ArcSegment(end, new Size(17, 17), 0,
+                true, SweepDirection.Counterclockwise, true));
+            BatteryChargeArc.Data = new PathGeometry(new[] { figure });
+            return;
+        }
         if (_batteryPercent >= 100)
         {
             BatteryFullRing.Visibility = Visibility.Visible;
@@ -2402,11 +2450,11 @@ public partial class MainWindow : Window
         }
         BatteryArc.Visibility = Visibility.Visible;
         var angle = _batteryPercent / 100.0 * Math.PI * 2;
-        var end = new Point(18 + 15 * Math.Sin(angle), 18 - 15 * Math.Cos(angle));
-        var figure = new PathFigure { StartPoint = new Point(18, 3) };
-        figure.Segments.Add(new ArcSegment(end, new Size(15, 15), 0,
+        var arcEnd = new Point(20 + 17 * Math.Sin(angle), 20 - 17 * Math.Cos(angle));
+        var arcFigure = new PathFigure { StartPoint = new Point(20, 3) };
+        arcFigure.Segments.Add(new ArcSegment(arcEnd, new Size(17, 17), 0,
             angle > Math.PI, SweepDirection.Clockwise, true));
-        BatteryArc.Data = new PathGeometry(new[] { figure });
+        BatteryArc.Data = new PathGeometry(new[] { arcFigure });
     }
 
     private void ApplyAccent()
@@ -2733,6 +2781,14 @@ public partial class MainWindow : Window
             _settings.Settings.HotkeyText = string.Join("+", parts);
             _settings.Save();
             HotkeyText.Text = $"呼出快捷键：{_settings.Settings.HotkeyText}";
+            return;
+        }
+        // 81：Esc 收回排序弹层
+        if (e.Key == Key.Escape &&
+            SortPopupCard.Visibility == Visibility.Visible)
+        {
+            SortPopupCard.Visibility = Visibility.Collapsed;
+            e.Handled = true;
             return;
         }
         base.OnPreviewKeyDown(e);
