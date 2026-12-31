@@ -64,9 +64,7 @@ struct App {
     hotkey_tid: Option<u32>,
     hotkey_error: String,
     recording_hotkey: bool,
-    #[cfg(windows)]
-    tray: Option<tray_icon::TrayIcon>,
-    tray_ids: (String, String, String),
+    tray_rx: Receiver<&'static str>,
     proc_rows: Vec<system::ProcRow>,
     proc_prev: std::collections::HashMap<String, (u64, Instant)>,
     proc_at: Option<Instant>,
@@ -283,44 +281,9 @@ impl App {
                 std::thread::sleep(Duration::from_millis(1500));
             }
         });
-        // 托盘图标（第 33 条）：显示/隐藏、打开设置、退出，双击切换
-        #[cfg(windows)]
-        let (tray, tray_ids) = {
-            use tray_icon::menu::{Menu, MenuItem};
-            let menu = Menu::new();
-            let show_item = MenuItem::new("显示/隐藏灵动岛", true, None);
-            let settings_item = MenuItem::new("打开设置", true, None);
-            let quit_item = MenuItem::new("退出 Windows Decorator", true, None);
-            let ids = (show_item.id().0.clone(), settings_item.id().0.clone(),
-                       quit_item.id().0.clone());
-            let _ = menu.append(&show_item);
-            let _ = menu.append(&settings_item);
-            let _ = menu.append(&quit_item);
-            // 32x32 岛形图标：深色圆角胶囊 + 绿点
-            let mut rgba = vec![0u8; 32 * 32 * 4];
-            for y in 0..32 { for x in 0..32 {
-                let (dx, dy) = (x as f32 - 16.0, y as f32 - 16.0);
-                let inside = dx.abs() < 14.0 && dy.abs() < 7.0
-                    || (dx.abs() - 7.0).powi(2) + dy * dy < 49.0;
-                if inside {
-                    let i = (y * 32 + x) * 4;
-                    rgba[i..i + 4].copy_from_slice(&[0x1A, 0x1A, 0x20, 255]);
-                    if dx * dx + dy * dy < 9.0 {
-                        rgba[i..i + 4].copy_from_slice(&[0x4A, 0xDE, 0x80, 255]);
-                    }
-                }
-            } }
-            let tray = tray_icon::Icon::from_rgba(rgba, 32, 32).ok().and_then(|icon| {
-                tray_icon::TrayIconBuilder::new()
-                    .with_menu(Box::new(menu))
-                    .with_tooltip("Windows Decorator")
-                    .with_icon(icon)
-                    .build().ok()
-            });
-            (tray, ids)
-        };
-        #[cfg(not(windows))]
-        let tray_ids = (String::new(), String::new(), String::new());
+        // 托盘（第 33 条）：原生 Win32 实现，动作经通道到 UI 线程
+        let (tray_tx, tray_rx) = channel::<&'static str>();
+        system::tray_start(tray_tx);
         let (vol_tx, vol_rx) = channel::<f32>();
         system::volume_watch_start(vol_tx);
         Self {
@@ -364,8 +327,7 @@ impl App {
             hotkey_error,
             recording_hotkey: false,
             #[cfg(windows)]
-            tray,
-            tray_ids,
+            tray_rx,
             proc_rows: Vec::new(),
             proc_prev: Default::default(),
             proc_at: None,
@@ -814,25 +776,24 @@ impl eframe::App for App {
             }
             if let Some(v) = system::volume_get() { self.s.volume = v; }
         }
-        // 托盘事件（第 33 条）
-        #[cfg(windows)]
-        {
-            while let Ok(ev) = tray_icon::menu::MenuEvent::receiver().try_recv() {
-                if ev.id.0 == self.tray_ids.0 {
-                    self.hidden = !self.hidden;
-                    if self.hidden { self.set_expanded(false); }
-                } else if ev.id.0 == self.tray_ids.1 {
-                    self.hidden = false; self.summoned = true;
-                    self.set_expanded(true); self.page = Page::Settings;
-                } else if ev.id.0 == self.tray_ids.2 {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        // 托盘事件（第 33 条）：逐项动作
+        while let Ok(action) = self.tray_rx.try_recv() {
+            match action {
+                "expand" => {
+                    self.hidden = false;
+                    let on = !self.expanded;
+                    self.set_expanded(on);
+                    if on { self.page = Page::Main; }
                 }
-            }
-            while let Ok(ev) = tray_icon::TrayIconEvent::receiver().try_recv() {
-                if matches!(ev, tray_icon::TrayIconEvent::DoubleClick { .. }) {
+                "hide" => {
                     self.hidden = !self.hidden;
-                    if self.hidden { self.set_expanded(false); }
+                    if self.hidden { self.set_expanded(false); self.summoned = false; }
                 }
+                "weather" => { self.hidden = false; self.set_expanded(true); self.page = Page::Weather; }
+                "resource" => { self.hidden = false; self.set_expanded(true); self.page = Page::Resource; }
+                "settings" => { self.hidden = false; self.set_expanded(true); self.page = Page::Settings; }
+                "quit" => { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+                _ => {}
             }
         }
         // 全局热键（第 34 条）：呼出/收起；全屏时按逻辑规则覆盖隐藏（第 44 条）

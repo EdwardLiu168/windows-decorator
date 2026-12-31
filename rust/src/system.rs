@@ -32,6 +32,7 @@ pub mod imp {
     pub fn autostart_set(_on: bool) {}
     pub fn hotkey_start(_mods: u32, _vk: u32, _tx: Sender<()>) -> Result<u32, String> { Err("非 Windows".into()) }
     pub fn volume_watch_start(_tx: Sender<f32>) {}
+    pub fn tray_start(_tx: Sender<&'static str>) {}
     pub fn hotkey_stop(_tid: u32) {}
 }
 
@@ -168,6 +169,108 @@ pub mod imp {
             std::mem::forget(cb);
             std::mem::forget(ev);
             loop { std::thread::sleep(std::time::Duration::from_secs(3600)); }
+        });
+    }
+
+
+    // ---------- 托盘（第 33 条）：自写 Win32 Shell_NotifyIcon + 独立消息线程 ----------
+    // tray-icon crate 在 eframe/winit 下菜单事件收不到（关闭/隐藏/设置全不能用），
+    // 改原生实现：左键展开/收起、双击显示/隐藏、右键菜单逐项发动作到 UI 线程。
+    pub fn tray_start(tx: Sender<&'static str>) {
+        std::thread::spawn(move || unsafe {
+            use windows::Win32::UI::Shell::*;
+            const WM_TRAY: u32 = WM_APP + 1;
+            // 静态保存 sender 给窗口过程用
+            static TX: std::sync::OnceLock<std::sync::Mutex<Sender<&'static str>>> =
+                std::sync::OnceLock::new();
+            let _ = TX.set(std::sync::Mutex::new(tx));
+            unsafe extern "system" fn wnd_proc(
+                hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM,
+            ) -> LRESULT {
+                const WM_TRAY_CB: u32 = WM_APP + 1;
+                let send = |a: &'static str| {
+                    if let Some(tx) = TX.get() {
+                        if let Ok(tx) = tx.lock() { let _ = tx.send(a); }
+                    }
+                };
+                if msg == WM_TRAY_CB {
+                    match lparam.0 as u32 {
+                        WM_LBUTTONUP => send("expand"),
+                        WM_LBUTTONDBLCLK => send("hide"),
+                        WM_RBUTTONUP | WM_CONTEXTMENU => {
+                            let mut pt = POINT::default();
+                            let _ = GetCursorPos(&mut pt);
+                            if let Ok(menu) = CreatePopupMenu() {
+                                let items: [(u32, &str); 6] = [
+                                    (1, "展开/收起灵动岛"), (2, "显示/隐藏灵动岛"),
+                                    (3, "天气"), (4, "资源占用"),
+                                    (5, "打开设置"), (6, "退出 Windows Decorator"),
+                                ];
+                                for (id, label) in items {
+                                    if id == 6 {
+                                        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                                    }
+                                    let w: Vec<u16> = label.encode_utf16().chain([0]).collect();
+                                    let _ = AppendMenuW(menu, MF_STRING, id as usize,
+                                                        PCWSTR(w.as_ptr()));
+                                }
+                                let _ = SetForegroundWindow(hwnd);
+                                let cmd = TrackPopupMenu(menu,
+                                    TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY,
+                                    pt.x, pt.y, 0, hwnd, None);
+                                let _ = DestroyMenu(menu);
+                                match cmd.0 {
+                                    1 => send("expand"), 2 => send("hide"),
+                                    3 => send("weather"), 4 => send("resource"),
+                                    5 => send("settings"), 6 => send("quit"),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    return LRESULT(0);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            let class_name = wide("WindowsDecoratorTrayWnd");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wnd_proc),
+                lpszClassName: PCWSTR(class_name.as_ptr()),
+                ..Default::default()
+            };
+            RegisterClassW(&wc);
+            let hwnd = match CreateWindowExW(
+                WINDOW_EX_STYLE(0), PCWSTR(class_name.as_ptr()), PCWSTR::null(),
+                WINDOW_STYLE(0), 0, 0, 0, 0, None, None, None, None) {
+                Ok(h) => h,
+                Err(e) => { eprintln!("[tray] CreateWindowEx failed: {e:?}"); return; }
+            };
+            let icon = LoadIconW(None, IDI_APPLICATION).unwrap_or_default();
+            let mut nid = NOTIFYICONDATAW {
+                cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: hwnd,
+                uID: 1,
+                uFlags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+                uCallbackMessage: WM_TRAY,
+                hIcon: icon,
+                ..Default::default()
+            };
+            let tip: Vec<u16> = "Windows Decorator — 左键展开/收起，右键菜单"
+                .encode_utf16().collect();
+            nid.szTip[..tip.len().min(127)].copy_from_slice(&tip[..tip.len().min(127)]);
+            if !Shell_NotifyIconW(NIM_ADD, &nid).as_bool() {
+                eprintln!("[tray] Shell_NotifyIcon NIM_ADD failed");
+                return;
+            }
+            nid.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+            let _ = Shell_NotifyIconW(NIM_SETVERSION, &nid);
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
         });
     }
 
