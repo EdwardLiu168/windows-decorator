@@ -1624,17 +1624,22 @@ impl App {
             rows.truncate(12);
             self.proc_rows = rows;
         }
-        // CPU 采样 >=800ms 门控（C# SystemMonitor 同节奏）：旧版每帧重置基线，
-        // GetSystemTimes 粒度约 15.6ms，满帧窗口整段 idle 算出恒 0%
-        if self.cpu_at.map(|t| t.elapsed() > Duration::from_millis(800)).unwrap_or(true) {
+        // CPU 采样 1s 门控 + EMA 平滑（C# SystemMonitor 800ms 缓存同节奏；
+        // 旧版每帧重置基线恒 0%，裸采样值又每秒跳变闪烁，EMA alpha=0.35 压平）
+        if self.cpu_at.map(|t| t.elapsed() > Duration::from_millis(1000)).unwrap_or(true) {
             self.cpu_at = Some(Instant::now());
             if let Some((idle, total)) = cpu_times() {
                 if let Some((pi, pt)) = self.cpu_prev {
                     let dt = total.saturating_sub(pt);
                     if dt > 0 {
-                        self.cpu_pct = (100.0
+                        let raw = (100.0
                             * (1.0 - idle.saturating_sub(pi) as f64 / dt as f64))
                             .clamp(0.0, 100.0) as f32;
+                        self.cpu_pct = if self.cpu_pct == 0.0 {
+                            raw
+                        } else {
+                            self.cpu_pct + (raw - self.cpu_pct) * 0.35
+                        };
                     }
                 }
                 self.cpu_prev = Some((idle, total));
