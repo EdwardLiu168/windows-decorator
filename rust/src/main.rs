@@ -493,7 +493,8 @@ fn install_fonts(ctx: &egui::Context) {
         }
         // 数字字体对齐 C#（YaHei UI, Segoe UI + SemiBold + Tabular）：
         // Segoe UI Semibold 数字等宽又好看，别用 Consolas 等宽体（Edward 说太丑）
-        for (name, file) in [("segoe-sb", "seguisb.ttf"), ("segoe", "segoeui.ttf")] {
+        for (name, file) in [("segoe-sb", "seguisb.ttf"), ("segoe", "segoeui.ttf"),
+                             ("mdl2", "segmdl2.ttf")] {
             if let Ok(bytes) = std::fs::read(format!(r"{windir}\Fonts\{file}")) {
                 fonts.font_data.insert(name.into(), egui::FontData::from_owned(bytes).into());
             }
@@ -523,12 +524,21 @@ fn install_fonts(ctx: &egui::Context) {
             digits_fam = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
         }
         fonts.families.insert(egui::FontFamily::Name("digits".into()), digits_fam);
+        // MDL2 图标字体（C# 齿轮 E713/返回 E72B 同款 Segoe MDL2 Assets）
+        let mut mdl2_fam: Vec<String> = Vec::new();
+        if fonts.font_data.contains_key("mdl2") { mdl2_fam.push("mdl2".into()); }
+        if fonts.font_data.contains_key("yahei") { mdl2_fam.push("yahei".into()); }
+        if mdl2_fam.is_empty() {
+            mdl2_fam = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
+        }
+        fonts.families.insert(egui::FontFamily::Name("mdl2".into()), mdl2_fam);
     }
     #[cfg(not(windows))]
     {
         let fam = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
         fonts.families.insert(egui::FontFamily::Name("bold".into()), fam.clone());
-        fonts.families.insert(egui::FontFamily::Name("digits".into()), fam);
+        fonts.families.insert(egui::FontFamily::Name("digits".into()), fam.clone());
+        fonts.families.insert(egui::FontFamily::Name("mdl2".into()), fam);
     }
     ctx.set_fonts(fonts);
 }
@@ -1427,10 +1437,16 @@ impl App {
         if back {
             let r = Rect::from_center_size(pos2(content.min.x + 9.0, cy), vec2(34.0, 34.0));
             let resp = ui.interact(r, egui::Id::new("back"), Sense::click());
-            draw_chevron(&p, r.center(), 15.0, Color32::from_rgba_unmultiplied(255, 255, 255, 180), false);
+            if resp.hovered() {
+                p.circle_filled(r.center(), 17.0, Color32::from_rgba_unmultiplied(255, 255, 255, 36));
+            }
+            p.text(r.center(), Align2::CENTER_CENTER, "\u{E72B}",
+                   FontId::new(14.0, egui::FontFamily::Name("mdl2".into())),
+                   if resp.hovered() { Color32::WHITE }
+                   else { Color32::from_rgba_unmultiplied(255, 255, 255, 153) });
             if resp.clicked() { self.page = Page::Main; }
             p.text(pos2(content.center().x, cy), Align2::CENTER_CENTER,
-                   format!("{:02}:{:02}", d.hour, d.minute), bold(15.0), Color32::WHITE);
+                   format!("{:02}:{:02}", d.hour, d.minute), digits(15.0), Color32::WHITE);
         } else {
             if let Some(wx) = self.weather.clone() {
                 let kind = weather_kind(wx.code, night);
@@ -1443,7 +1459,7 @@ impl App {
                        bold(13.0), Color32::WHITE);
             }
             p.text(pos2(content.center().x, cy), Align2::CENTER_CENTER,
-                   format!("{:02}:{:02}", d.hour, d.minute), bold(15.0), Color32::WHITE);
+                   format!("{:02}:{:02}", d.hour, d.minute), digits(15.0), Color32::WHITE);
         }
         // 右：日期/农历/星期/节日 + 电量（只在大岛，第 77/80 条）
         let mut rx = content.max.x;
@@ -1683,7 +1699,14 @@ impl App {
         let gear_c = pos2(content.max.x - 11.0, content.max.y - 6.0);
         let r = Rect::from_center_size(gear_c, vec2(32.0, 32.0));
         let resp = ui.interact(r, egui::Id::new("gear"), Sense::click());
-        draw_gear(&p, gear_c, 8.5, Color32::from_rgba_unmultiplied(255, 255, 255, 180));
+        // C# 同款：Segoe MDL2 E713 齿轮，34 圆钮，#99FFFFFF，悬停亮起
+        if resp.hovered() {
+            p.circle_filled(gear_c, 17.0, Color32::from_rgba_unmultiplied(255, 255, 255, 36));
+        }
+        let gear_col = if resp.hovered() { Color32::WHITE }
+            else { Color32::from_rgba_unmultiplied(255, 255, 255, 153) };
+        p.text(gear_c, Align2::CENTER_CENTER, "\u{E713}",
+               FontId::new(15.0, egui::FontFamily::Name("mdl2".into())), gear_col);
         if resp.clicked() { self.page = Page::Settings; }
 
         self.update_resources();
