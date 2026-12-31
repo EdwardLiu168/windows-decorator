@@ -82,6 +82,8 @@ struct App {
     sort_anim_at: Option<Instant>,
     sort_btn_rect: Option<Rect>,
     sort_pop_rect: Option<Rect>,
+    cap_w_disp: Option<f32>,
+    cap_w_v: f32,
     pos_base: f64,
     pos_at: Option<Instant>,
     drag_moved: f32,
@@ -353,6 +355,8 @@ impl App {
             sort_anim_at: None,
             sort_btn_rect: None,
             sort_pop_rect: None,
+            cap_w_disp: None,
+            cap_w_v: 0.0,
             pos_base: 0.0,
             pos_at: None,
             drag_moved: 0.0,
@@ -986,7 +990,8 @@ impl eframe::App for App {
         let e = self.s.elasticity.clamp(0.0, 1.0);
         let stiffness = 260.0 - 70.0 * e;
         let damping = 2.0 * (0.95 - 0.47 * e) * stiffness.sqrt();
-        let mut remain = ctx.input(|i| i.stable_dt).clamp(0.0005, 1.0 / 30.0);
+        let spring_dt = ctx.input(|i| i.stable_dt).clamp(0.0005, 1.0 / 30.0);
+        let mut remain = spring_dt;
         while remain > 0.0 {
             let h = remain.min(1.0 / 480.0);
             let force = stiffness * (target - self.spring_p) - damping * self.spring_v;
@@ -1063,6 +1068,36 @@ impl eframe::App for App {
             .unwrap_or_else(|| if compact { 150.0 } else { self.capsule_width(ctx) });
         let exp_h = self.anim_exp_h
             .unwrap_or_else(|| if self.page == Page::Main { self.main_height() } else { DETAIL_H });
+        // 胶囊宽度弹簧：歌词换行/预警/通知/天气变化改宽时平滑伸缩不跳变，
+        // 参数与展开弹簧同套（刚度/阻尼随弹性）；展开动画期间用冻结宽不参与
+        let capsule_w = if animating {
+            self.cap_w_disp = Some(capsule_w);
+            self.cap_w_v = 0.0;
+            capsule_w
+        } else {
+            let mut disp = self.cap_w_disp.unwrap_or(capsule_w);
+            if (disp - capsule_w).abs() > 0.5 || self.cap_w_v.abs() > 1.0 {
+                let mut rem = spring_dt;
+                while rem > 0.0 {
+                    let h = rem.min(1.0 / 480.0);
+                    let force = stiffness * (capsule_w - disp) - damping * self.cap_w_v;
+                    self.cap_w_v += force * h;
+                    disp += self.cap_w_v * h;
+                    rem -= h;
+                }
+                if (disp - capsule_w).abs() < 0.5 && self.cap_w_v.abs() < 8.0 {
+                    disp = capsule_w;
+                    self.cap_w_v = 0.0;
+                } else {
+                    ctx.request_repaint(); // 宽度动画中满帧，不等 50ms 静止刷新
+                }
+            } else {
+                disp = capsule_w;
+                self.cap_w_v = 0.0;
+            }
+            self.cap_w_disp = Some(disp);
+            disp.clamp(180.0, 560.0)
+        };
         // 宽/高/圆角/顶距全部随弹簧 p（含过冲）插值，与 C# OnRenderingFrame 一致：
         // 顶距胶囊 12 → 大岛 8，展开时整岛微微上浮，果冻感一半来自这里
         let w = (capsule_w + (EXPANDED_W - capsule_w) * p).max(60.0);
