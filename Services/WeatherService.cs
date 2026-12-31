@@ -474,7 +474,7 @@ public sealed class WeatherService
         if (text.Contains('雨')) return ("rain", "#38BDF8");
         if (text.Contains('雾') || text.Contains('霾')) return ("fog", "#A8B8C8");
         if (text.Contains('阴')) return ("overcast", "#B8C5D6");
-        if (text.Contains('多云')) return isDay ? ("partly", "#FFD166") : ("partly-night", "#B8C5D6");
+        if (text.Contains("多云")) return isDay ? ("partly", "#FFD166") : ("partly-night", "#B8C5D6");
         if (text.Contains('晴')) return isDay ? ("sunny", "#FFC53D") : ("clear-night", "#FDE68A");
         return ("cloudy", "#B8C5D6");
     }
