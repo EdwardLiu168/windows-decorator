@@ -1,4 +1,7 @@
+using System.IO;
 using System.Windows;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -99,59 +102,75 @@ public static class WeatherIcons
             }
     }
 
-    /// <summary>按 kind 生成图标画布，基准 32x32 后整体缩放。</summary>
-    public static Canvas Create(string kind, double size)
+    private static readonly Dictionary<string, BitmapImage> Cache = new();
+
+    private static BitmapImage? Meteocon(string kind)
     {
-        var c = new Canvas { Width = 32, Height = 32, IsHitTestVisible = false };
-        switch (kind)
+        if (Cache.TryGetValue(kind, out var cached)) return cached;
+        if (!WeatherIconAssets.ByKind.TryGetValue(kind, out var b64)) return null;
+        try
         {
-            case "clear-night": Moon(c, 15, 16, 10); break;
-            case "partly": Sun(c, 11, 11, 6); Cloud(c, 6, 14, 0.95); break;
-            case "partly-night": Moon(c, 11, 11, 7); Cloud(c, 6, 14, 0.95); break;
-            case "cloudy": Cloud(c, 4, 6, 1.0, "#DCE6F2", "#A9BCD4"); break;
-            case "overcast": Cloud(c, 4, 4, 1.0, "#C3D0E2", "#8FA3BC"); break;
-            case "fog":
-                Cloud(c, 4, 2, 0.9, "#DCE6F2", "#A9BCD4");
-                foreach (var (y, x2) in new[] { (22.0, 26.0), (26.5, 22.0) })
-                    c.Children.Add(new Line
-                    {
-                        X1 = 6, Y1 = y, X2 = x2, Y2 = y, Stroke = B("#A8B8C8"),
-                        StrokeThickness = 2.6, StrokeStartLineCap = PenLineCap.Round,
-                        StrokeEndLineCap = PenLineCap.Round,
-                    });
-                break;
-            case "drizzle": Cloud(c, 4, 3, 1.0); Drops(c, 22, "#7DD3FC"); break;
-            case "rain": Cloud(c, 4, 3, 1.0, "#D7E3F2", "#9DB4CE"); Drops(c, 22); break;
-            case "snow": Cloud(c, 4, 3, 1.0, "#EDF4FC", "#C4D6EA"); Flakes(c, 21); break;
-            case "thunder":
-                Cloud(c, 4, 2, 1.0, "#C9D6E8", "#8FA3BC");
-                c.Children.Add(new Polygon
-                {
-                    Points = new PointCollection
-                    {
-                        new(17, 17), new(11, 27), new(15.5, 27), new(13.5, 32),
-                        new(21, 22), new(16.5, 22),
-                    },
-                    Fill = B("#FACC15"), Stroke = B("#F59E0B"), StrokeThickness = 0.8,
-                    StrokeLineJoin = PenLineJoin.Round,
-                });
-                break;
-            case "warning":
-                c.Children.Add(new Polygon
-                {
-                    Points = new PointCollection { new(16, 4), new(29, 27), new(3, 27) },
-                    Fill = B("#F59E0B"), Stroke = B("#FDE68A"), StrokeThickness = 1.6,
-                    StrokeLineJoin = PenLineJoin.Round,
-                });
-                var bang = new TextBlock
-                {
-                    Text = "!", Foreground = B("#451A03"), FontSize = 15,
-                    FontWeight = FontWeights.Bold,
-                };
-                Place(c, bang, 13.8, 12.5);
-                break;
-            default: Sun(c, 16, 16, 7.5); break; // sunny
+            var image = new BitmapImage();
+            using var ms = new MemoryStream(Convert.FromBase64String(b64));
+            image.BeginInit();
+            image.CacheOption = BitmapCacheOption.OnLoad;
+            image.StreamSource = ms;
+            image.EndInit();
+            image.Freeze();
+            Cache[kind] = image;
+            return image;
         }
+        catch { return null; }
+    }
+
+    /// <summary>40：Meteocons 彩色图标（MIT，见 THIRD-PARTY-NOTICES.md）；
+    /// 预警图标单独重绘。size>=40 时加轻微上下浮动（满帧合成动画）。</summary>
+    public static UIElement Create(string kind, double size)
+    {
+        if (kind != "warning" && Meteocon(kind) is { } source)
+        {
+            var image = new Image
+            {
+                Source = source, Width = size, Height = size,
+                Stretch = Stretch.Uniform, IsHitTestVisible = false,
+            };
+            RenderOptions.SetBitmapScalingMode(image, BitmapScalingMode.HighQuality);
+            if (size >= 40)
+            {
+                var move = new TranslateTransform();
+                image.RenderTransform = move;
+                move.BeginAnimation(TranslateTransform.YProperty,
+                    new DoubleAnimation(-1.5, 1.5, TimeSpan.FromSeconds(2.2))
+                    {
+                        AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever,
+                        EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+                    });
+            }
+            return image;
+        }
+        var c = new Canvas { Width = 32, Height = 32, IsHitTestVisible = false };
+        if (kind == "warning")
+        {
+            // 39：圆角三角 + 渐变 + 形绘制感叹号，不再用粗糙文字
+            var tri = new Path
+            {
+                Data = Geometry.Parse("M16,3.5 L28.5,25.5 Q29.8,28.5 26.5,28.5 L5.5,28.5 Q2.2,28.5 3.5,25.5 Z"),
+                Fill = new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#FBBF24"),
+                    (Color)ColorConverter.ConvertFromString("#F97316"), 90),
+                Stroke = B("#FDE68A"), StrokeThickness = 1.4,
+                StrokeLineJoin = PenLineJoin.Round,
+            };
+            c.Children.Add(tri);
+            var bar = new Border
+            {
+                Width = 3.4, Height = 10, CornerRadius = new CornerRadius(1.7),
+                Background = B("#451A03"),
+            };
+            Place(c, bar, 14.3, 12);
+            Place(c, Ell(0, 0, 3.6, 3.6, "#451A03"), 14.2, 23.6);
+        }
+        else Sun(c, 16, 16, 7.5);
         if (Math.Abs(size - 32) > 0.01)
         {
             var scale = size / 32;
@@ -161,4 +180,5 @@ public static class WeatherIcons
         }
         return c;
     }
+}
 }

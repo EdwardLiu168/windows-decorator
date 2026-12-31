@@ -15,6 +15,7 @@ public sealed class MediaService
 
     /// <summary>用户在岛上选定的音乐 App（SourceAppUserModelId），null=自动。</summary>
     public string? SelectedAppId { get; set; }
+    public bool SelectorLocked { get; set; }
 
     public sealed record MusicSession(string AppId, string AppName, bool IsPlaying);
 
@@ -71,11 +72,14 @@ public sealed class MediaService
             var manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
             // 优先选音乐 App 的会话，避免暂停后当前会话被别的 App 抢走导致音乐消失
             var sessions = manager.GetSessions();
-            _session = (SelectedAppId is not null
-                    ? sessions.FirstOrDefault(s => s.SourceAppUserModelId == SelectedAppId)
-                    : null)
-                ?? sessions.FirstOrDefault(s => IsMusicApp(s.SourceAppUserModelId))
-                ?? manager.GetCurrentSession();
+            var selected = SelectedAppId is not null
+                ? sessions.FirstOrDefault(s => s.SourceAppUserModelId == SelectedAppId)
+                : null;
+            // 44：手动选择锁定后，所选软件不在时不自动切到别的软件
+            _session = selected ?? (SelectorLocked && SelectedAppId is not null
+                ? null
+                : sessions.FirstOrDefault(s => IsMusicApp(s.SourceAppUserModelId))
+                  ?? manager.GetCurrentSession());
             return _session;
         }
         catch { return null; }

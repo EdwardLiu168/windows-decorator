@@ -39,9 +39,15 @@ public partial class MainWindow : Window
     private MediaInfo? _media;
     private string? _currentLyric;
     private WeatherInfo? _weather;
-    private string? _dismissedWarning; // 25：点开详情后关闭的提醒，不再常驻胶囊
+    // 39：关闭的预警持久化到设置（按天），刷新/重启都不再常驻；文本规范化防微小变化复活
+    private static string NormalizeWarning(string? w) =>
+        string.Concat((w ?? "").Where(c => !char.IsWhiteSpace(c) && c is not '。' and not '，'));
     private string? ActiveWarning =>
-        _weather?.Warning is not null && _weather.Warning != _dismissedWarning
+        _weather?.Warning is not null &&
+        !(NormalizeWarning(_weather.Warning) ==
+              NormalizeWarning(_settings.Settings.DismissedWarning) &&
+          _settings.Settings.DismissedWarningDate ==
+              DateTime.Now.ToString("yyyy-MM-dd"))
             ? _weather.Warning : null;
     private int _displayMode; // 0 正常 1 紧凑(最大化) 2 隐藏(真全屏)
     private bool _lyricMode;
@@ -123,7 +129,6 @@ public partial class MainWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
-        Left = (SystemParameters.PrimaryScreenWidth - Width) / 2;
         Top = 0;
         EnableAcrylicBlur(false);
         Capsule.SizeChanged += (_, _) => UpdateWindowRegion();
@@ -131,6 +136,18 @@ public partial class MainWindow : Window
             System.Windows.Threading.DispatcherPriority.Loaded);
         InstallMouseHook();
         ApplySettingsToUi();
+        _weatherService.ManualCity = _settings.Settings.ManualCity;
+        Capsule.MouseEnter += Capsule_MouseEnter;
+        Capsule.MouseLeave += Capsule_MouseLeave;
+        DpiChanged += (_, _) => PositionIsland();
+        PositionIsland();
+        SetupTrayIcon();
+        SetupHotkey();
+        if (!_settings.Settings.FirstRunDone)
+        {
+            FirstRunGuide.Visibility = Visibility.Visible;
+            SetExpanded(true);
+        }
         UpdateCapsuleClip();
         // 音量/亮度实时同步：事件回调直接刷新滑杆（键盘改音量立刻跟随）
         _systemControls.VolumeChanged += v => Dispatcher.BeginInvoke(() =>
@@ -169,12 +186,18 @@ public partial class MainWindow : Window
         {
             if (_media is not { IsPlaying: true }) return;
             var pos = _clockBasePosition + (DateTime.Now - _clockBaseTime);
-            _currentLyric = await _lyricService.GetCurrentLineAsync(
+            var info = await _lyricService.GetCurrentLineInfoAsync(
                 _media.Title, _media.Artist, pos);
-            if (_currentLyric is not null)
+            _currentLyric = info?.Text ?? _currentLyric;
+            if (_currentLyric is not null && info is not null)
             {
-                LyricText.Text = _currentLyric;
-                if (!_expanded && _lyricMode) CapsuleLyricText.Text = _currentLyric;
+                // 45：滚动速度按本行剩余时长自适应，下一行开始前必须滚完
+                var remaining = Math.Max(0, (info.NextStart - pos).TotalSeconds);
+                SetMarqueeText(LyricText, LyricCanvas, _currentLyric,
+                    Math.Max(0.8, remaining - 0.35), loop: false);
+                if (!_expanded && _lyricMode)
+                    SetMarqueeText(CapsuleLyricText, CapsuleLyricCanvas, _currentLyric,
+                        Math.Max(0.8, remaining - 0.35), loop: false);
             }
             if (!_draggingProgress && _media.Duration.TotalSeconds > 0 &&
                 ProgressTrack.ActualWidth > 0)
@@ -212,8 +235,24 @@ public partial class MainWindow : Window
         AlbumColorCheck.IsChecked = s.AlbumColor;
         CustomColorBox.Text = s.IslandColor;
         GreetingBox.Text = s.GreetingText;
+        HoverExpandCheck.IsChecked = s.ExpandMode == "hover";
+        OffsetSlider.Value = s.IslandOffsetX;
+        ScaleSlider.Value = s.IslandScale;
+        ElasticitySlider.Value = s.Elasticity;
+        LyricFontSlider.Value = s.LyricFontSize;
+        AlbumIntensitySlider.Value = s.AlbumColorIntensity;
+        AccentFollowCheck.IsChecked = s.AccentFollow;
+        HotkeyFullscreenCheck.IsChecked = s.HotkeyOverridesFullscreen;
+        WarningPriorityCheck.IsChecked = s.WarningTopPriority;
+        MusicLockCheck.IsChecked = s.MusicSelectorLock;
+        ManualCityBox.Text = s.ManualCity;
+        LyricText.FontSize = s.LyricFontSize;
+        CapsuleLyricText.FontSize = Math.Max(11, s.LyricFontSize - 1);
         ApplyIslandColor(s.IslandColor, s.IslandOpacity);
         BuildColorPresets();
+        ApplyIslandTransform();
+        ApplyAccent();
+        UpdatePaletteEnabled();
     }
 
     private void ApplyIslandColor(string hex, double opacity)
@@ -329,6 +368,8 @@ public partial class MainWindow : Window
                 _settings.Settings.IslandOpacity);
             LyricText.Foreground = Brush("#7DD3FC");
             CapsuleLyricText.Foreground = Brush("#7DD3FC");
+            ApplyAccent();
+            UpdatePaletteEnabled();
         }
         else if (_media?.CoverBytes is not null)
         {
@@ -366,7 +407,8 @@ public partial class MainWindow : Window
             // 岛背景：主色压暗做 tint；封面越亮压得越狠，保证白字/歌词对比度
             var luminance = (0.299 * baseColor.R + 0.587 * baseColor.G +
                              0.114 * baseColor.B) / 255;
-            var factor = luminance > 0.6 ? 0.28 : luminance > 0.4 ? 0.36 : 0.45;
+            var factor = (luminance > 0.6 ? 0.28 : luminance > 0.4 ? 0.36 : 0.45) /
+                         Math.Clamp(_settings.Settings.AlbumColorIntensity, 0.3, 1.6);
             var dark = Color.FromRgb((byte)(baseColor.R * factor),
                 (byte)(baseColor.G * factor), (byte)(baseColor.B * factor));
             TransitionIslandColor(dark);
@@ -382,6 +424,8 @@ public partial class MainWindow : Window
                     (byte)Math.Min(255, bright.B + (255 - bright.B) * 0.25));
             LyricText.Foreground = new SolidColorBrush(bright);
             CapsuleLyricText.Foreground = new SolidColorBrush(bright);
+            _albumAccent = bright;
+            ApplyAccent();
         }
         catch { }
     }
@@ -527,7 +571,7 @@ public partial class MainWindow : Window
             _media = _media with { Position = displayPosition };
             _currentLyric = await _lyricService.GetCurrentLineAsync(
                 _media.Title, _media.Artist, displayPosition);
-            SongTitleText.Text = _media.Title;
+            SetMarqueeText(SongTitleText, SongTitleCanvas, _media.Title, 7, loop: true);
             SongArtistText.Text = _media.Artist;
             LyricText.Text = _currentLyric ?? "（暂无歌词）";
             MediaAppText.Text = _media.AppName;
@@ -563,8 +607,9 @@ public partial class MainWindow : Window
                 ProgressFill.Width = ProgressTrack.ActualWidth *
                     Math.Clamp(_media.Position.TotalSeconds / _media.Duration.TotalSeconds, 0, 1);
             var liked = _settings.Settings.LikedSongs.Contains(_media.Title + "|" + _media.Artist);
-            LyricToggleButton.Foreground = Brush(
-                _settings.Settings.LyricOnIsland ? "#4ADE80" : "#FFFFFF");
+            if (!_settings.Settings.LyricOnIsland)
+                LyricToggleButton.Foreground = Brush("#FFFFFF");
+            else ApplyAccent();
         }
         else
         {
@@ -582,6 +627,7 @@ public partial class MainWindow : Window
             MusicNoteText.Visibility = _media is { IsPlaying: true } && _displayMode == 0
                 ? Visibility.Visible : Visibility.Collapsed;
         UpdateGreeting();
+        UpdatePaletteEnabled();
         await UpdatePlayerVisibilityAsync();
         SyncSystemSliders();
         UpdateCapsuleLayout();
@@ -944,14 +990,16 @@ public partial class MainWindow : Window
         UsageBarsPanel.Children.Add(UsageCard("存储", $"{diskPercent:0}%", "#FBBF24", "disk"));
 
         TopProcessesPanel.Children.Clear();
-        foreach (var p in _processService.TopByMemory())
+        foreach (var p in _processService.TopProcesses(_sortByCpu))
         {
             var grid = new Grid { Margin = new Thickness(0, 3, 0, 3) };
             grid.ColumnDefinitions.Add(new ColumnDefinition());
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
             grid.Children.Add(Cell(p.Name, "White", 13, 0));
+            grid.Children.Add(Cell($"CPU {p.CpuPercent:0.0}%", "#7DD3FC", 12, 1));
             grid.Children.Add(Cell(p.MemoryMb >= 1024
-                ? $"{p.MemoryMb / 1024:0.00} GB" : $"{p.MemoryMb:0} MB", "#99FFFFFF", 12, 1));
+                ? $"{p.MemoryMb / 1024:0.00} GB" : $"{p.MemoryMb:0} MB", "#99FFFFFF", 12, 2));
             TopProcessesPanel.Children.Add(grid);
         }
     }
@@ -1115,8 +1163,16 @@ public partial class MainWindow : Window
             // 小胶囊上有天气提醒时，点击直达天气详情页并关闭提醒（25：不常驻）
             if (hadWarning)
             {
-                _dismissedWarning = _weather!.Warning;
+                _settings.Settings.DismissedWarning = _weather!.Warning!;
+                _settings.Settings.DismissedWarningDate =
+                    DateTime.Now.ToString("yyyy-MM-dd");
+                _settings.Save();
+                // 立刻恢复胶囊天气显示，歌词随后按优先级回来
+                WeatherIconHost.Content = WeatherIcons.Create(_weather.Icon, 22);
+                WeatherCapsuleText.Text = $"{_weather.TempC:0}°C {_weather.Description}";
+                WeatherCapsuleText.Foreground = Brush("White");
                 ShowPage("weather");
+                UpdateGreeting();
             }
             return;
         }
@@ -1132,7 +1188,7 @@ public partial class MainWindow : Window
             // 先淡出音符、齿轮等动画末段再淡入，避免过渡中在右上角重叠
             FadeTo(MusicNoteText, false);
             SettingsButton.Opacity = 0;
-            CapsuleLyricText.Visibility = Visibility.Collapsed;
+            CapsuleLyricCanvas.Visibility = Visibility.Collapsed;
             WeatherCapsuleText.Visibility = Visibility.Visible;
             WeatherCapsuleText.BeginAnimation(OpacityProperty, null);
             WeatherCapsuleText.Opacity = 1;
@@ -1188,22 +1244,22 @@ public partial class MainWindow : Window
         if (_expanded || _displayMode == 2) return;
         // 防重叠优先级：歌词 > 天气文字；歌词出现时天气文字淡出只留图标，不互相遮挡
         var wantLyric = _displayMode == 0 && _settings.Settings.LyricOnIsland &&
-                        ActiveWarning is null &&
+                        (!_settings.Settings.WarningTopPriority || ActiveWarning is null) &&
                         _media is { IsPlaying: true } && !string.IsNullOrEmpty(_currentLyric);
         var lyricChanged = wantLyric != _lyricMode;
         _lyricMode = wantLyric;
 
         FadeTo(WeatherCapsuleText, !wantLyric && _displayMode != 1);
         WeatherIconHost.Visibility = Visibility.Visible; // 29：最小胶囊也带天气图标
-        CapsuleLyricText.Visibility = wantLyric ? Visibility.Visible : Visibility.Collapsed;
-        if (wantLyric) CapsuleLyricText.Opacity = 1;
+        CapsuleLyricCanvas.Visibility = wantLyric ? Visibility.Visible : Visibility.Collapsed;
+        if (wantLyric) CapsuleLyricCanvas.Opacity = 1;
         InnerGrid.Margin = _displayMode == 1
             ? new Thickness(8, 2, 8, 2)
             : new Thickness(18, 10, 18, 12);
         if (_displayMode == 1)
         {
             MusicNoteText.Visibility = Visibility.Collapsed;
-            CapsuleLyricText.Visibility = Visibility.Collapsed;
+            CapsuleLyricCanvas.Visibility = Visibility.Collapsed;
         }
         CapsuleLyricText.Text = wantLyric ? _currentLyric : "";
         ClockText.Margin = _displayMode == 1
@@ -1234,6 +1290,9 @@ public partial class MainWindow : Window
             h = CollapsedHeight; r = 23; top = 12;
         }
 
+        if (wantLyric)
+            CapsuleLyricCanvas.Width = Math.Clamp(
+                MeasureTextWidth(_currentLyric ?? "", CapsuleLyricText.FontSize), 60, 300);
         UpdateClockPlacement();
         if (animate || lyricChanged || Math.Abs(Capsule.Width - w) > 2)
             AnimateTo(w, h, r, top, 1);
@@ -1283,6 +1342,7 @@ public partial class MainWindow : Window
             chip.Click += async (_, _) =>
             {
                 _mediaService.SelectedAppId = (string)chip.Tag;
+                _mediaService.SelectorLocked = _settings.Settings.MusicSelectorLock;
                 _selectorKey = "";
                 await RefreshFastAsync();
             };
@@ -1394,6 +1454,8 @@ public partial class MainWindow : Window
                 else if (coversWorkArea) mode = 1;                  // 最大化：紧凑时间条
             }
 
+            if (mode == 2 && _hotkeySummoned &&
+                _settings.Settings.HotkeyOverridesFullscreen) mode = 0;
             if (mode == _displayMode) return;
             _displayMode = mode;
             if (mode == 2)
@@ -1447,8 +1509,9 @@ public partial class MainWindow : Window
             : Math.Clamp((now - _lastFrameTime).TotalSeconds, 0.001, 0.05);
         _lastFrameTime = now;
 
-        const double stiffness = 170;
-        const double damping = 26; // 接近临界阻尼：平稳顺滑，几乎无过冲
+        // 42：欠阻尼弹簧，轻微过冲回弹（岛仔式弹性）；弹性可在设置调
+        const double stiffness = 215;
+        var damping = 29 - 15 * Math.Clamp(_settings.Settings.Elasticity, 0, 1);
         var force = stiffness * (1 - _springX) - damping * _springV;
         _springV += force * dt;
         _springX += _springV * dt;
@@ -1643,7 +1706,8 @@ public partial class MainWindow : Window
         if (!_islandHidden) return;
         GetCursorPos(out var cursor);
         var dpi = VisualTreeHelper.GetDpi(this);
-        var centerX = SystemParameters.PrimaryScreenWidth * dpi.DpiScaleX / 2;
+        var centerX = (SystemParameters.PrimaryScreenWidth / 2 +
+                       _settings.Settings.IslandOffsetX) * dpi.DpiScaleX;
         var inZone = Math.Abs(cursor.X - centerX) < 170 * dpi.DpiScaleX &&
                      cursor.Y < 70 * dpi.DpiScaleY;
         if (inZone && !_hoverSummoned)
@@ -1844,6 +1908,298 @@ public partial class MainWindow : Window
         { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } };
         scale.BeginAnimation(ScaleTransform.ScaleXProperty, anim);
         scale.BeginAnimation(ScaleTransform.ScaleYProperty, anim);
+    }
+
+
+    // ---------- 30-45：悬停展开 / 位置缩放 / 托盘 / 热键 / 强调色 / 跑马灯 ----------
+    private bool _sortByCpu;
+    private bool _hotkeySummoned;
+    private Color _albumAccent = Color.FromRgb(0x4A, 0xDE, 0x80);
+    private System.Windows.Forms.NotifyIcon? _trayIcon;
+    private DispatcherTimer? _hoverTimer;
+
+    private void SortCpu_Click(object sender, RoutedEventArgs e)
+    { _sortByCpu = true; RefreshResourcePage(); }
+    private void SortMem_Click(object sender, RoutedEventArgs e)
+    { _sortByCpu = false; RefreshResourcePage(); }
+
+    private void PositionIsland()
+    {
+        // 31/32：按工作区居中 + 用户横向偏移，DPI 变化时重定位并夹紧
+        var work = SystemParameters.WorkArea;
+        Left = Math.Clamp(work.Left + (work.Width - Width) / 2 +
+                          _settings.Settings.IslandOffsetX,
+                          work.Left - Width / 2, work.Right - Width / 2);
+        Top = work.Top;
+    }
+
+    private void ApplyIslandTransform()
+    {
+        // 31/44：整体等比缩放（含字体图标）；胶囊自适应宽度在缩放前计算
+        var scale = Math.Clamp(_settings.Settings.IslandScale, 0.8, 1.3);
+        Capsule.LayoutTransform = new ScaleTransform(scale, scale);
+        PositionIsland();
+    }
+
+    private void Capsule_MouseEnter(object sender, MouseEventArgs e)
+    {
+        if (_settings.Settings.ExpandMode != "hover" || _islandHidden ||
+            _displayMode == 2) return; // 44：隐藏态悬停只呼出胶囊，不直接展开
+        _hoverTimer?.Stop();
+        _hoverTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(280) };
+        _hoverTimer.Tick += (_, _) =>
+        {
+            _hoverTimer?.Stop();
+            if (Capsule.IsMouseOver && !_expanded) SetExpanded(true);
+        };
+        _hoverTimer.Start();
+    }
+
+    private void Capsule_MouseLeave(object sender, MouseEventArgs e)
+    {
+        _hoverTimer?.Stop();
+        if (_settings.Settings.ExpandMode != "hover" || !_expanded) return;
+        if (_page == "settings") return; // 设置页不因移开误收
+        _hoverTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+        _hoverTimer.Tick += (_, _) =>
+        {
+            _hoverTimer?.Stop();
+            if (!Capsule.IsMouseOver && _expanded) SetExpanded(false);
+        };
+        _hoverTimer.Start();
+    }
+
+    private void ToggleIsland_Click(object sender, RoutedEventArgs e) => ToggleIsland();
+
+    private void ToggleIsland()
+    {
+        if (_islandHidden || Capsule.Opacity < 0.05)
+        {
+            _islandHidden = false;
+            _hoverSummoned = false;
+            Capsule.IsHitTestVisible = true;
+            UpdateCapsuleLayout(animate: true);
+        }
+        else if (_expanded) SetExpanded(false);
+        else
+        {
+            _islandHidden = true;
+            AnimateTo(Capsule.Width, Capsule.Height, Capsule.CornerRadius.TopLeft,
+                Capsule.Margin.Top, 0);
+            Capsule.IsHitTestVisible = false;
+        }
+    }
+
+    private void OpenSettings_Click(object sender, RoutedEventArgs e)
+    {
+        _islandHidden = false;
+        Capsule.IsHitTestVisible = true;
+        if (!_expanded) SetExpanded(true);
+        ShowPage("settings");
+    }
+
+    private void SetupTrayIcon()
+    {
+        try
+        {
+            _trayIcon = new System.Windows.Forms.NotifyIcon
+            {
+                Icon = System.Drawing.SystemIcons.Application,
+                Text = "Windows Decorator",
+                Visible = true,
+            };
+            var menu = new System.Windows.Forms.ContextMenuStrip();
+            menu.Items.Add("显示/隐藏灵动岛", null, (_, _) =>
+                Dispatcher.BeginInvoke(ToggleIsland));
+            menu.Items.Add("打开设置", null, (_, _) =>
+                Dispatcher.BeginInvoke(() => OpenSettings_Click(this, new RoutedEventArgs())));
+            menu.Items.Add("退出", null, (_, _) =>
+                Dispatcher.BeginInvoke(() => Application.Current.Shutdown()));
+            _trayIcon.ContextMenuStrip = menu;
+            _trayIcon.DoubleClick += (_, _) => Dispatcher.BeginInvoke(ToggleIsland);
+            Closing += (_, _) => { _trayIcon.Visible = false; _trayIcon.Dispose(); };
+        }
+        catch { }
+    }
+
+    [DllImport("user32.dll")]
+    private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint modifiers, uint vk);
+    [DllImport("user32.dll")]
+    private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+
+    private void SetupHotkey()
+    {
+        try
+        {
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            // Ctrl+Shift+Space
+            RegisterHotKey(hwnd, 0xD001, 0x0002 | 0x0004, 0x20);
+            var source = System.Windows.Interop.HwndSource.FromHwnd(hwnd);
+            source?.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) =>
+            {
+                if (msg == 0x0312 && w.ToInt32() == 0xD001)
+                {
+                    handled = true;
+                    _hotkeySummoned = !_expanded;
+                    if (_displayMode == 2 && _settings.Settings.HotkeyOverridesFullscreen)
+                    {
+                        _displayMode = 0;
+                        Capsule.IsHitTestVisible = true;
+                    }
+                    if (_islandHidden) ToggleIsland();
+                    else SetExpanded(!_expanded);
+                    if (!_expanded) _hotkeySummoned = false;
+                }
+                return IntPtr.Zero;
+            });
+            Closing += (_, _) => UnregisterHotKey(hwnd, 0xD001);
+        }
+        catch { }
+    }
+
+    private void ApplyAccent()
+    {
+        // 41：强调色跟随专辑/背景色（平滑由专辑色过渡驱动），问候语同步
+        var accent = _settings.Settings.AccentFollow && _settings.Settings.AlbumColor
+            ? _albumAccent
+            : (Color)ColorConverter.ConvertFromString(_settings.Settings.ManualAccent);
+        if (Resources["AccentBrush"] is SolidColorBrush brush && !brush.IsFrozen)
+            brush.Color = accent;
+        else
+            Resources["AccentBrush"] = new SolidColorBrush(accent);
+        GreetingText.Foreground = new SolidColorBrush(accent);
+        MusicNoteText.Foreground = new SolidColorBrush(accent);
+        if (_settings.Settings.LyricOnIsland)
+            LyricToggleButton.Foreground = new SolidColorBrush(accent);
+    }
+
+    private void UpdatePaletteEnabled()
+    {
+        // 43/44：专辑自动变色生效（播放中）时手动调色板置灰禁用
+        var autoActive = _settings.Settings.AlbumColor &&
+                         _media is { IsPlaying: true } && _media.CoverBytes is not null;
+        foreach (var element in new UIElement[]
+                 {
+                     ColorPresetsPanel, RedSlider, GreenSlider, BlueSlider,
+                     CustomColorBox, ApplyColorButton, ColorPreview,
+                 })
+        {
+            element.IsEnabled = !autoActive;
+            element.Opacity = autoActive ? 0.4 : 1;
+        }
+    }
+
+    private readonly Dictionary<TextBlock, string> _marqueeKeys = new();
+
+    private void SetMarqueeText(TextBlock text, Canvas canvas, string value,
+        double durationSeconds, bool loop)
+    {
+        // 45：放不下才横向滚动，首尾停顿；同文本不重复启动画防抖
+        var key = value + "|" + loop;
+        if (text.Text == value && _marqueeKeys.TryGetValue(text, out var old) &&
+            old == key) return;
+        _marqueeKeys[text] = key;
+        text.Text = value;
+        text.BeginAnimation(Canvas.LeftProperty, null);
+        Canvas.SetLeft(text, 0);
+        var available = canvas.ActualWidth > 10 ? canvas.ActualWidth
+            : canvas == CapsuleLyricCanvas ? 300 : 150;
+        var width = MeasureTextWidth(value, text.FontSize,
+            text.FontWeight == FontWeights.SemiBold);
+        var overflow = width - available + 6;
+        if (overflow <= 4) return;
+        var total = Math.Max(1.2, durationSeconds);
+        var frames = new DoubleAnimationUsingKeyFrames
+        {
+            Duration = TimeSpan.FromSeconds(total),
+            RepeatBehavior = loop ? RepeatBehavior.Forever : new RepeatBehavior(1),
+        };
+        frames.KeyFrames.Add(new LinearDoubleKeyFrame(0,
+            KeyTime.FromPercent(0)));
+        frames.KeyFrames.Add(new LinearDoubleKeyFrame(0,
+            KeyTime.FromPercent(loop ? 0.12 : 0.08)));
+        frames.KeyFrames.Add(new LinearDoubleKeyFrame(-overflow,
+            KeyTime.FromPercent(loop ? 0.78 : 0.92)));
+        frames.KeyFrames.Add(new LinearDoubleKeyFrame(loop ? 0 : -overflow,
+            KeyTime.FromPercent(1)));
+        text.BeginAnimation(Canvas.LeftProperty, frames);
+    }
+
+    private void LogicSetting_Changed(object sender, RoutedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        var s = _settings.Settings;
+        s.ExpandMode = HoverExpandCheck.IsChecked == true ? "hover" : "click";
+        s.AccentFollow = AccentFollowCheck.IsChecked == true;
+        s.HotkeyOverridesFullscreen = HotkeyFullscreenCheck.IsChecked == true;
+        s.WarningTopPriority = WarningPriorityCheck.IsChecked == true;
+        s.MusicSelectorLock = MusicLockCheck.IsChecked == true;
+        _mediaService.SelectorLocked = s.MusicSelectorLock;
+        _settings.Save();
+        ApplyAccent();
+        UpdateCapsuleLayout(animate: true);
+    }
+
+    private void OffsetSlider_Changed(object sender,
+        RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsLoaded) return;
+        _settings.Settings.IslandOffsetX = e.NewValue;
+        PositionIsland();
+        _settings.Save();
+    }
+
+    private void ScaleSlider_Changed(object sender,
+        RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsLoaded) return;
+        _settings.Settings.IslandScale = e.NewValue;
+        ApplyIslandTransform();
+        _settings.Save();
+    }
+
+    private void ElasticitySlider_Changed(object sender,
+        RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsLoaded) return;
+        _settings.Settings.Elasticity = e.NewValue;
+        _settings.Save();
+    }
+
+    private void LyricFontSlider_Changed(object sender,
+        RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsLoaded) return;
+        _settings.Settings.LyricFontSize = e.NewValue;
+        LyricText.FontSize = e.NewValue;
+        CapsuleLyricText.FontSize = Math.Max(11, e.NewValue - 1);
+        _marqueeKeys.Clear();
+        _settings.Save();
+    }
+
+    private void AlbumIntensitySlider_Changed(object sender,
+        RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!IsLoaded) return;
+        _settings.Settings.AlbumColorIntensity = e.NewValue;
+        if (_media?.CoverBytes is not null && _settings.Settings.AlbumColor)
+            ApplyAlbumColor(_media.CoverBytes);
+        _settings.Save();
+    }
+
+    private async void ApplyCity_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.Settings.ManualCity = ManualCityBox.Text.Trim();
+        _weatherService.ManualCity = _settings.Settings.ManualCity;
+        _settings.Save();
+        await RefreshSlowAsync();
+    }
+
+    private void FirstRunDone_Click(object sender, RoutedEventArgs e)
+    {
+        FirstRunGuide.Visibility = Visibility.Collapsed;
+        _settings.Settings.FirstRunDone = true;
+        _settings.Save();
     }
 
     private void Exit_Click(object sender, RoutedEventArgs e) => Application.Current.Shutdown();

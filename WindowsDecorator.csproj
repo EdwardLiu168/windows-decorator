@@ -4,6 +4,7 @@
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
     <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>WindowsDecorator</AssemblyName>
@@ -20,12 +21,11 @@
 
   <ItemGroup>
     <PackageReference Include="System.Management" Version="8.0.0" />
-    <Reference Include="UIAutomationClient" />
-    <Reference Include="UIAutomationTypes" />
   </ItemGroup>
   <!-- 瘦身：不改成依赖框架（避免没装运行时打不开），只做安全优化 -->
   <PropertyGroup>
     <InvariantGlobalization>false</InvariantGlobalization>
+    <SatelliteResourceLanguages>zh-CN;en</SatelliteResourceLanguages>
     <TieredCompilation>true</TieredCompilation>
     <DebugType>none</DebugType>
     <DebugSymbols>false</DebugSymbols>

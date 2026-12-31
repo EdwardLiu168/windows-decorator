@@ -27,10 +27,38 @@ public sealed class WeatherService
     private double _lat = 30.5928;
     private double _lon = 114.3055;
     private bool _located;
+    public string ManualCity { get; set; } = "";
+    private string _appliedManualCity = "\0";
+
+    // 36/44：手动城市完全覆盖自动定位；清空则恢复自动
+    private async Task ApplyManualCityAsync()
+    {
+        var manual = ManualCity.Trim();
+        if (manual == _appliedManualCity) return;
+        _appliedManualCity = manual;
+        _cache = null;
+        if (manual.Length == 0) { _located = false; return; }
+        _city = manual;
+        _located = true; // 不再跑自动定位
+        try
+        {
+            var json = await Http.GetStringAsync(
+                "https://geocoding-api.open-meteo.com/v1/search?count=1&language=zh&name=" +
+                Uri.EscapeDataString(manual));
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.TryGetProperty("results", out var results) &&
+                results.GetArrayLength() > 0)
+            {
+                _lat = results[0].GetProperty("latitude").GetDouble();
+                _lon = results[0].GetProperty("longitude").GetDouble();
+            }
+        }
+        catch { /* 晴川按城市名查即可；坐标拿不到时兜底源可能不准 */ }
+    }
 
     private async Task LocateAsync()
     {
-        if (_located) return;
+        if (_located || ManualCity.Trim().Length > 0) return;
         _located = true;
         try
         {
@@ -95,6 +123,7 @@ public sealed class WeatherService
 
     public async Task<WeatherInfo?> GetAsync()
     {
+        await ApplyManualCityAsync();
         await LocateAsync();
         if (_cache is not null && _cacheCity == _city &&
             DateTime.Now - _cacheAt < TimeSpan.FromMinutes(30))

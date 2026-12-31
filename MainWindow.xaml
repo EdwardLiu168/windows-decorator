@@ -7,6 +7,7 @@
         Topmost="True" ShowInTaskbar="False" ResizeMode="NoResize"
         FontFamily="Microsoft YaHei UI, Segoe UI">
     <Window.Resources>
+        <SolidColorBrush x:Key="AccentBrush" Color="#4ADE80"/>
         <Style x:Key="CircleButton" TargetType="Button">
             <Setter Property="Width" Value="40"/><Setter Property="Height" Value="40"/>
             <Setter Property="Background" Value="#2EFFFFFF"/>
@@ -87,7 +88,7 @@
                                         <RepeatButton.Template>
                                             <ControlTemplate TargetType="RepeatButton">
                                                 <Border Height="5" CornerRadius="2.5"
-                                                        Background="#4ADE80" VerticalAlignment="Center"/>
+                                                        Background="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
                                             </ControlTemplate>
                                         </RepeatButton.Template>
                                     </RepeatButton>
@@ -197,6 +198,8 @@
             </Border.BorderBrush>
             <Border.ContextMenu>
                 <ContextMenu>
+                    <MenuItem Header="显示/隐藏灵动岛" Click="ToggleIsland_Click"/>
+                    <MenuItem Header="打开设置" Click="OpenSettings_Click"/>
                     <MenuItem Header="隐藏灵动岛" Click="HideIsland_Click"/>
                     <MenuItem Header="退出 Windows Decorator" Click="Exit_Click"/>
                 </ContextMenu>
@@ -234,9 +237,12 @@
                                    FontSize="15" FontWeight="SemiBold" Margin="14,0"
                                    Typography.NumeralAlignment="Tabular"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="CapsuleLyricText" Grid.Column="2" Text=""
-                                   Foreground="#7DD3FC" FontSize="13" Visibility="Collapsed"
-                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        <Canvas x:Name="CapsuleLyricCanvas" Grid.Column="2" Height="20"
+                                ClipToBounds="True" Visibility="Collapsed"
+                                VerticalAlignment="Center">
+                            <TextBlock x:Name="CapsuleLyricText" Text=""
+                                       Foreground="#7DD3FC" FontSize="13"/>
+                        </Canvas>
                         <TextBlock x:Name="MusicNoteText" Grid.Column="3" Text="♪" FontSize="17"
                                    Foreground="#4ADE80" FontWeight="Bold" Margin="8,0,3,0"
                                    HorizontalAlignment="Right" VerticalAlignment="Center"
@@ -267,15 +273,17 @@
                                     <Image x:Name="AppBadge" Width="22" Height="22" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,-5,-5" Visibility="Collapsed"/>
                                 </Grid>
                                 <StackPanel Grid.Column="1" Margin="14,2,0,0" VerticalAlignment="Center">
-                                    <TextBlock x:Name="SongTitleText" Text="暂无播放" Foreground="White"
-                                               FontSize="17" FontWeight="SemiBold"
-                                               TextTrimming="CharacterEllipsis"/>
+                                    <Canvas x:Name="SongTitleCanvas" Height="24" ClipToBounds="True">
+                                        <TextBlock x:Name="SongTitleText" Text="暂无播放" Foreground="White"
+                                                   FontSize="17" FontWeight="SemiBold"/>
+                                    </Canvas>
                                     <TextBlock x:Name="SongArtistText" Text="" Foreground="#99FFFFFF"
                                                FontSize="12" Margin="0,3,0,0"
                                                TextTrimming="CharacterEllipsis"/>
-                                    <TextBlock x:Name="LyricText" Text="" Foreground="#7DD3FC"
-                                               FontSize="14" Margin="0,8,0,0" MinHeight="20"
-                                               TextTrimming="CharacterEllipsis"/>
+                                    <Canvas x:Name="LyricCanvas" Height="22" ClipToBounds="True" Margin="0,8,0,0">
+                                        <TextBlock x:Name="LyricText" Text="" Foreground="#7DD3FC"
+                                                   FontSize="14"/>
+                                    </Canvas>
                                 </StackPanel>
                                 <Grid Grid.Column="2" Margin="10,0,4,0" VerticalAlignment="Center">
                                 <Grid.ColumnDefinitions>
@@ -449,8 +457,17 @@
                             <TextBlock Text="资源占用" Foreground="White" FontSize="17"
                                        FontWeight="SemiBold"/>
                             <StackPanel x:Name="UsageBarsPanel" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0"/>
-                            <TextBlock Text="内存占用最高的应用" Style="{StaticResource Label}"
-                                       Margin="0,16,0,8"/>
+                            <Grid Margin="0,16,0,8">
+                                <TextBlock Text="应用占用（CPU / 内存）" Style="{StaticResource Label}"/>
+                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                    <Button x:Name="SortCpuButton" Content="按CPU" Padding="10,3"
+                                            Background="#2EFFFFFF" Foreground="White" BorderThickness="0"
+                                            Cursor="Hand" Click="SortCpu_Click"/>
+                                    <Button x:Name="SortMemButton" Content="按内存" Padding="10,3" Margin="8,0,0,0"
+                                            Background="#2EFFFFFF" Foreground="White" BorderThickness="0"
+                                            Cursor="Hand" Click="SortMem_Click"/>
+                                </StackPanel>
+                            </Grid>
                             <StackPanel x:Name="TopProcessesPanel"/>
                         </StackPanel>
 
@@ -500,7 +517,7 @@
                                              Text="#1A1A20" Background="#2EFFFFFF" Foreground="White"
                                              BorderThickness="0" Padding="10,5"
                                             />
-                                    <Button Grid.Column="1" Content="应用颜色" Margin="10,0,0,0"
+                                    <Button x:Name="ApplyColorButton" Grid.Column="1" Content="应用颜色" Margin="10,0,0,0"
                                             Padding="14,5" Background="#3B82F6" Foreground="White"
                                             BorderThickness="0" Cursor="Hand" Click="ApplyColor_Click"
                                            />
@@ -523,6 +540,59 @@
                                          Background="#2EFFFFFF" Foreground="White"
                                          BorderThickness="0" Padding="10,5"
                                          LostFocus="GreetingBox_LostFocus"/>
+                                <TextBlock Text="展开与位置" Style="{StaticResource Label}" Margin="0,20,0,8"/>
+                                <CheckBox x:Name="HoverExpandCheck" Content="悬停展开（关=点击展开）"
+                                          Foreground="White"
+                                          Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
+                                <TextBlock Text="岛横向位置" Foreground="White" FontSize="13" Margin="0,12,0,0"/>
+                                <Slider x:Name="OffsetSlider" Minimum="-300" Maximum="300" Value="0"
+                                        Margin="0,6,0,0" ValueChanged="OffsetSlider_Changed"/>
+                                <TextBlock Text="岛大小缩放" Foreground="White" FontSize="13" Margin="0,12,0,0"/>
+                                <Slider x:Name="ScaleSlider" Minimum="0.8" Maximum="1.3" Value="1"
+                                        Margin="0,6,0,0" ValueChanged="ScaleSlider_Changed"/>
+                                <TextBlock Text="弹簧弹性" Foreground="White" FontSize="13" Margin="0,12,0,0"/>
+                                <Slider x:Name="ElasticitySlider" Minimum="0" Maximum="1" Value="0.65"
+                                        Margin="0,6,0,0" ValueChanged="ElasticitySlider_Changed"/>
+
+                                <TextBlock Text="歌词与强调色" Style="{StaticResource Label}" Margin="0,20,0,8"/>
+                                <TextBlock Text="歌词字号" Foreground="White" FontSize="13"/>
+                                <Slider x:Name="LyricFontSlider" Minimum="11" Maximum="20" Value="14"
+                                        Margin="0,6,0,0" ValueChanged="LyricFontSlider_Changed"/>
+                                <TextBlock Text="专辑色强度" Foreground="White" FontSize="13" Margin="0,12,0,0"/>
+                                <Slider x:Name="AlbumIntensitySlider" Minimum="0.3" Maximum="1.6" Value="1"
+                                        Margin="0,6,0,0" ValueChanged="AlbumIntensitySlider_Changed"/>
+                                <CheckBox x:Name="AccentFollowCheck" Content="强调色跟随岛背景颜色"
+                                          Foreground="White" Margin="0,14,0,0"
+                                          Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
+
+                                <TextBlock Text="天气城市" Style="{StaticResource Label}" Margin="0,20,0,8"/>
+                                <TextBlock Text="手动城市（留空=自动定位；填了完全覆盖自动定位）"
+                                           Foreground="White" FontSize="13"/>
+                                <Grid Margin="0,8,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="ManualCityBox" Grid.Column="0" Height="32"
+                                             Background="#2EFFFFFF" Foreground="White"
+                                             BorderThickness="0" Padding="10,5"/>
+                                    <Button Grid.Column="1" Content="应用城市" Margin="10,0,0,0"
+                                            Padding="14,5" Background="#3B82F6" Foreground="White"
+                                            BorderThickness="0" Cursor="Hand" Click="ApplyCity_Click"/>
+                                </Grid>
+
+                                <TextBlock Text="逻辑规则（自定义）" Style="{StaticResource Label}" Margin="0,20,0,8"/>
+                                <CheckBox x:Name="HotkeyFullscreenCheck" Content="快捷键呼出可覆盖全屏自动隐藏"
+                                          Foreground="White"
+                                          Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
+                                <CheckBox x:Name="WarningPriorityCheck" Content="天气预警优先于歌词显示"
+                                          Foreground="White" Margin="0,12,0,0"
+                                          Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
+                                <CheckBox x:Name="MusicLockCheck" Content="手动选的音乐软件锁定不自动切换"
+                                          Foreground="White" Margin="0,12,0,0"
+                                          Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
+                                <TextBlock Text="快捷键：Ctrl+Shift+空格 呼出/收起；托盘图标可显示/隐藏/设置/退出"
+                                           Style="{StaticResource Label}" TextWrapping="Wrap" Margin="0,12,0,0"/>
+
                                 <TextBlock Text="通用" Style="{StaticResource Label}" Margin="0,20,0,8"/>
                                 <CheckBox x:Name="AutoStartCheck" Content="开机自动启动"
                                           Foreground="White"
@@ -535,6 +605,23 @@
                         </ScrollViewer>
                     </Grid>
                 </Grid>
+
+                <!-- 37 首次使用引导 -->
+                <Border x:Name="FirstRunGuide" Visibility="Collapsed"
+                        Background="#E61A1A20" CornerRadius="20" Margin="14,54,14,14"
+                        Padding="18,14" VerticalAlignment="Top">
+                    <StackPanel>
+                        <TextBlock Text="欢迎使用 Windows Decorator" Foreground="White"
+                                   FontSize="16" FontWeight="SemiBold"/>
+                        <TextBlock Foreground="#CCFFFFFF" FontSize="13" Margin="0,10,0,0"
+                                   TextWrapping="Wrap" LineHeight="22"
+                                   Text="1. 点击顶部小胶囊展开，再点或点岛外收起&#10;2. 右键岛可以隐藏；鼠标停在顶部 2.5 秒呼回&#10;3. 展开后右下角齿轮进设置，Ctrl+Shift+空格也能呼出"/>
+                        <Button Content="知道了" Margin="0,14,0,0" Padding="18,6"
+                                HorizontalAlignment="Right" Background="#3B82F6"
+                                Foreground="White" BorderThickness="0" Cursor="Hand"
+                                Click="FirstRunDone_Click"/>
+                    </StackPanel>
+                </Border>
 
                 <!-- 返回箭头（左上角） -->
                 <Button x:Name="BackButton" Content="&#xE72B;" Style="{StaticResource SmallToggle}"
