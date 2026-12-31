@@ -96,6 +96,7 @@ struct App {
     title_key: String,
     title_since: f64,
     cpu_at: Option<Instant>,
+    capsule_press: Option<(Pos2, Instant)>,
 }
 
 fn hex_color(hex: &str) -> Color32 {
@@ -393,6 +394,7 @@ impl App {
             title_key: String::new(),
             title_since: 0.0,
             cpu_at: None,
+            capsule_press: None,
         }
     }
 
@@ -954,6 +956,9 @@ impl eframe::App for App {
             self.spring_p += self.spring_v * h;
             remain -= h;
         }
+        if !self.spring_p.is_finite() || !self.spring_v.is_finite() {
+            self.spring_p = target; self.spring_v = 0.0; // 状态机自愈，永不消失
+        }
         if (self.spring_p - target).abs() < 0.001 && self.spring_v.abs() < 0.01 {
             self.spring_p = target;
             self.spring_v = 0.0;
@@ -1020,9 +1025,23 @@ impl eframe::App for App {
                 }
             } else { self.summon_since = None; }
         }
+        // 悬停召唤后离开缩回（44 条：只呼胶囊，离开回隐藏；展开后不缩）
+        if self.summoned && !self.hidden && !self.expanded && !pointer_in_island
+            && self.power_notice.is_none() {
+            let since = *self.leave_since.get_or_insert(now);
+            if now.duration_since(since) > Duration::from_millis(4000) {
+                // 4s 无操作才缩回，避免召唤后还没点就消失
+                self.hidden = true;
+                self.summoned = false;
+                self.leave_since = None;
+            }
+        }
         let island_visible = !self.hidden && !fullscreen_hidden;
-        // 透明区点击穿透：光标不在岛上时整窗穿透（不再挡桌面点击）
-        let want_passthrough = !island_visible || !pointer_in_island;
+        // 透明区点击穿透：光标不在岛上时整窗穿透；判定区外扩 8px，
+        // 提前关穿透，避免光标刚进岛就点、穿透还没关导致点不开
+        let pointer_near_island = global_pointer
+            .map(|pp| island.expand(8.0).contains(pp)).unwrap_or(false);
+        let want_passthrough = !island_visible || !pointer_near_island;
         if want_passthrough != self.passthrough {
             self.passthrough = want_passthrough;
             ctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(want_passthrough));
@@ -1034,6 +1053,23 @@ impl eframe::App for App {
         if global_clicked && island_visible && !pointer_in_island && self.expanded {
             self.set_expanded(false);
             self.summoned = false;
+        }
+        // 点胶囊展开走全局判定兜底（穿透竞态时 egui 收不到点击，不能点不开）：
+        // 按下记位置，松开位移<6px 才算点击展开，拖拽移位不误展开（50 条）
+        if global_clicked && island_visible && pointer_in_island && !self.expanded {
+            self.capsule_press = global_pointer.map(|pp| (pp, now));
+        }
+        if !left {
+            if let Some((press_pos, press_at)) = self.capsule_press.take() {
+                let moved = global_pointer
+                    .map(|pp| (pp - press_pos).length()).unwrap_or(99.0);
+                if island_visible && !self.expanded && moved < 6.0
+                    && press_at.elapsed() < Duration::from_millis(600)
+                    && self.s.expand_mode != "hover" {
+                    self.summoned = false;
+                    self.set_expanded(true);
+                }
+            }
         }
         if !island_visible {
             return;

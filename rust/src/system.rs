@@ -75,6 +75,17 @@ pub mod imp {
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
             if pid == GetCurrentProcessId() { return DisplayMode::Normal; }
+            // 桌面/任务栏是 shell 窗口且盖满屏幕：不排除会被判真全屏，岛突然消失
+            // （C# CheckDisplayMode 同样排除 Progman/WorkerW/Shell_TrayWnd）
+            let mut cls = [0u16; 256];
+            let n = GetClassNameW(hwnd, &mut cls);
+            if n > 0 {
+                let name = String::from_utf16_lossy(&cls[..n as usize]);
+                if matches!(name.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd"
+                            | "Shell_SecondaryTrayWnd" | "Windows.UI.Core.CoreWindow") {
+                    return DisplayMode::Normal;
+                }
+            }
             let mut rect = RECT::default();
             if GetWindowRect(hwnd, &mut rect).is_err() { return DisplayMode::Normal; }
             let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
