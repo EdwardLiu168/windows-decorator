@@ -455,7 +455,6 @@
                                 <CheckBox x:Name="AutoStartCheck" Content="开机自动启动"
                                           Foreground="White"
                                           Checked="AutoStart_Changed" Unchecked="AutoStart_Changed"/>
-                                           Style="{StaticResource Label}" TextWrapping="Wrap"/>
 
                                 <TextBlock Text="关于" Style="{StaticResource Label}" Margin="0,20,0,8"/>
                                 <TextBlock Text="Windows Decorator · 为大陆用户优化的灵动岛 + Dock（开发中）"
