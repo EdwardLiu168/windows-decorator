@@ -82,6 +82,8 @@ struct App {
     sort_anim_at: Option<Instant>,
     sort_btn_rect: Option<Rect>,
     sort_pop_rect: Option<Rect>,
+    pos_base: f64,
+    pos_at: Option<Instant>,
     drag_moved: f32,
     prev_left: bool,
     passthrough: bool,
@@ -351,6 +353,8 @@ impl App {
             sort_anim_at: None,
             sort_btn_rect: None,
             sort_pop_rect: None,
+            pos_base: 0.0,
+            pos_at: None,
             drag_moved: 0.0,
             prev_left: false,
             passthrough: false,
@@ -869,7 +873,18 @@ impl eframe::App for App {
         }
 
         // 数据接收
-        while let Ok(m) = self.media_rx.try_recv() { self.media = m; }
+        while let Ok(m) = self.media_rx.try_recv() {
+            // 本地播放时钟锚点（45/56）：媒体线程 400ms 一报，
+            // 歌词偏移若直接用报告位置就是 400ms 一跳的 PPT
+            self.pos_base = m.position_secs;
+            self.pos_at = Some(now);
+            self.media = m;
+        }
+        if self.media.playing {
+            if let Some(at) = self.pos_at {
+                self.media.position_secs = self.pos_base + at.elapsed().as_secs_f64();
+            }
+        }
         if let Some(rx) = &self.weather_rx {
             match rx.try_recv() {
                 Ok(w) => {
@@ -2558,6 +2573,14 @@ fn slider_row_accent(ui: &mut egui::Ui, label: &str, value: &mut f32,
 
 /// 子 UI 样式：圆角输入/按钮跟岛设计语言走（第 61 条无方框）
 fn style_child(ui: &mut egui::Ui, accent: Color32) {
+    // 滚动条岛风格细条：悬浮 3px、悬停 6px，不占布局不抢眼（C# 隐藏滚动条同理）
+    let sc = &mut ui.style_mut().spacing.scroll;
+    sc.floating = true;
+    sc.bar_width = 6.0;
+    sc.floating_width = 3.0;
+    sc.handle_min_length = 28.0;
+    sc.bar_inner_margin = 2.0;
+    sc.bar_outer_margin = 0.0;
     let v = &mut ui.style_mut().visuals;
     v.override_text_color = Some(Color32::WHITE);
     v.extreme_bg_color = Color32::from_rgba_unmultiplied(255, 255, 255, 24);
