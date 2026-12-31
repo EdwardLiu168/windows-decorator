@@ -17,7 +17,7 @@ namespace WindowsDecorator;
 
 public partial class MainWindow : Window
 {
-    private const double CollapsedHeight = 46;
+    private const double CollapsedHeight = 48; // 88：留余量，内容总高46不再零余量卡满
     private const double ExpandedWidth = 480;
     private const double DetailHeight = 432;
     private double MainHeight => _playerVisible ? 360 : 286;
@@ -1319,8 +1319,10 @@ public partial class MainWindow : Window
             InnerGrid.Margin = new Thickness(18, 10, 18, 12);
             // 79：展开时顶部栏加高，日期两行+电量圆环完整显示不截断
             TopBarGrid.BeginAnimation(HeightProperty,
-                new DoubleAnimation(42, TimeSpan.FromMilliseconds(240))
-                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+                new DoubleAnimation(24, 42, TimeSpan.FromMilliseconds(240))
+                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                  FillBehavior = FillBehavior.Stop });
+            TopBarGrid.Height = 42;
             ExpandedPanel.Visibility = Visibility.Visible;
             ShowPage("main");
             AnimateTo(ExpandedWidth, MainHeight, 36, 8, 1);
@@ -1334,9 +1336,12 @@ public partial class MainWindow : Window
             TopInfoPanel.BeginAnimation(OpacityProperty, null);
             TopInfoPanel.Opacity = 0;
             TopInfoPanel.Visibility = Visibility.Collapsed;
+            var topFrom = TopBarGrid.ActualHeight > 0 ? TopBarGrid.ActualHeight : 42;
+            TopBarGrid.Height = 24;
             TopBarGrid.BeginAnimation(HeightProperty,
-                new DoubleAnimation(24, TimeSpan.FromMilliseconds(200))
-                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+                new DoubleAnimation(topFrom, 24, TimeSpan.FromMilliseconds(200))
+                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                  FillBehavior = FillBehavior.Stop });
             UpdateCapsuleLayout(animate: true);
         }
     }
@@ -1400,7 +1405,13 @@ public partial class MainWindow : Window
         if (wantLyric) CapsuleLyricCanvas.Opacity = 1;
         InnerGrid.Margin = _displayMode == 1
             ? new Thickness(8, 2, 8, 2)
-            : new Thickness(18, 10, 18, 12);
+            : new Thickness(18, 11, 18, 11);
+        // 88 自愈：收起态顶栏必须回到24，展开动画残留的42会把内容顶到下半截被截
+        if (Capsule.Height <= CollapsedHeight + 2 && TopBarGrid.Height != 24)
+        {
+            TopBarGrid.BeginAnimation(HeightProperty, null);
+            TopBarGrid.Height = 24;
+        }
         if (_displayMode == 1)
         {
             MusicNoteText.Visibility = Visibility.Collapsed;
@@ -1434,14 +1445,15 @@ public partial class MainWindow : Window
                 + (_media is { IsPlaying: true }
                     ? 11 + MeasureTextWidth("♪", 17) : 0);
             w = Math.Clamp(content, 210, 520);
-            h = CollapsedHeight; r = 23; top = 12;
+            h = CollapsedHeight; r = 24; top = 12;
         }
 
         if (wantLyric)
             CapsuleLyricCanvas.Width = Math.Clamp(
                 MeasureTextWidth(_currentLyric ?? "", CapsuleLyricText.FontSize), 60, 300);
         UpdateClockPlacement();
-        if (animate || lyricChanged || Math.Abs(Capsule.Width - w) > 2)
+        if (animate || lyricChanged || Math.Abs(Capsule.Width - w) > 2 ||
+            Math.Abs(Capsule.Height - h) > 0.5)
             AnimateTo(w, h, r, top, 1);
     }
 
@@ -1675,6 +1687,8 @@ public partial class MainWindow : Window
 
         Capsule.Width = Math.Max(60, Lerp(_fromW, _toW, p));
         Capsule.Height = Math.Max(28, Lerp(_fromH, _toH, p));
+        // 88：收起/胶囊态弹簧过冲不许矮过目标高，否则内容下半截被裁
+        if (_toH <= CollapsedHeight) Capsule.Height = Math.Max(Capsule.Height, _toH);
         Capsule.CornerRadius = new CornerRadius(Math.Max(0, Lerp(_fromR, _toR, p)));
         Capsule.Margin = new Thickness(0, Lerp(_fromTop, _toTop, p), 0, 0);
         Capsule.Opacity = Math.Clamp(Lerp(_fromOpacity, _toOpacity, t), 0, 1);
@@ -2417,39 +2431,10 @@ public partial class MainWindow : Window
     private void ShowPowerNotice(bool charging, int percent)
     {
         PowerNoticeText.Text = charging ? $"正在充电 {percent}" : $"断开电源 {percent}"; // 84 原话文案；85 数字不带百分号
-        var color = charging ? Color.FromRgb(0x4A, 0xDE, 0x80)
-            : percent is >= 0 and <= 20 ? Color.FromRgb(0xF8, 0x71, 0x71)
-            : EnsureAccentContrast(_albumAccent);
-        var brush = new SolidColorBrush(color);
-        NoticeArc.Stroke = brush;
-        NoticeFullRing.Stroke = brush;
-        NoticeChargeArc.Stroke = brush;
-        foreach (var dot in NoticeDots.Children.OfType<Ellipse>()) dot.Fill = brush;
-        NoticeChargeGroup.Visibility = charging ? Visibility.Visible : Visibility.Collapsed;
-        NoticeTrack.Visibility = charging ? Visibility.Collapsed : Visibility.Visible;
-        NoticeFullRing.Visibility = !charging && percent >= 100
-            ? Visibility.Visible : Visibility.Collapsed;
-        NoticeArc.Visibility = !charging && percent is > 0 and < 100
-            ? Visibility.Visible : Visibility.Collapsed;
-        if (charging)
-        {
-            var a0 = 50 * Math.PI / 180; var a1 = 130 * Math.PI / 180;
-            var fig = new PathFigure { StartPoint = new Point(
-                13 + 10.5 * Math.Sin(a0), 13 - 10.5 * Math.Cos(a0)) };
-            fig.Segments.Add(new ArcSegment(new Point(
-                13 + 10.5 * Math.Sin(a1), 13 - 10.5 * Math.Cos(a1)),
-                new Size(10.5, 10.5), 0, true, SweepDirection.Counterclockwise, true));
-            NoticeChargeArc.Data = new PathGeometry(new[] { fig });
-        }
-        else if (percent is > 0 and < 100)
-        {
-            var angle = percent / 100.0 * Math.PI * 2;
-            var fig = new PathFigure { StartPoint = new Point(13, 2.5) };
-            fig.Segments.Add(new ArcSegment(new Point(
-                13 + 10.5 * Math.Sin(angle), 13 - 10.5 * Math.Cos(angle)),
-                new Size(10.5, 10.5), 0, angle > Math.PI, SweepDirection.Clockwise, true));
-            NoticeArc.Data = new PathGeometry(new[] { fig });
-        }
+        // 87 简化：蓝圈 + 蓝色闪电（充电）/ 数字（断电），无绿弧无圆点
+        NoticeBolt.Visibility = charging ? Visibility.Visible : Visibility.Collapsed;
+        NoticePercentText.Visibility = charging ? Visibility.Collapsed : Visibility.Visible;
+        NoticePercentText.Text = $"{percent}";
         _powerNoticeUntil = DateTime.Now.AddSeconds(3.5);
         PowerNoticePanel.Visibility = Visibility.Visible;
         // 弹簧弹出：缩放过冲回稳 + 淡入；胶囊宽度由 UpdateCapsuleLayout 弹簧撑开
@@ -2474,64 +2459,14 @@ public partial class MainWindow : Window
 
     private void UpdateBatteryRing(Color? accentOverride = null)
     {
-        if (BatteryArc is null) return;
-        var accent = accentOverride ?? (_settings.Settings.AccentFollow &&
-                _settings.Settings.AlbumColor
-            ? EnsureAccentContrast(_albumAccent)
-            : EnsureAccentContrast(
-                (Color)ColorConverter.ConvertFromString(_settings.Settings.ManualAccent)));
-        var ringColor = _batteryCharging ? Color.FromRgb(0x4A, 0xDE, 0x80)
-            : _batteryPercent is >= 0 and <= 20 ? Color.FromRgb(0xF8, 0x71, 0x71)
-            : accent;
-        var brush = new SolidColorBrush(ringColor);
-        BatteryFullRing.Stroke = brush;
-        BatteryArc.Stroke = brush;
-        BatteryChargeArc.Stroke = brush;
-        foreach (var dot in BatteryDots.Children.OfType<Ellipse>())
-            dot.Fill = brush;
-        // 79 照 Edward 样本：充电=左粗 C 弧+右 5 圆点+大闪电（无百分比/无灰轨道）；
-        // 非充电=灰轨道完整圆环+顶部顺时针进度弧+中间百分比。插拔由每秒刷新实时切换。
-        BatteryChargeGroup.Visibility = _batteryCharging
+        if (BatteryCircle is null) return;
+        // 87 简化（Edward）：蓝圈 + 中间蓝色闪电（充电）/ 数字（不充电），
+        // 不要绿弧、不要圆点、不跟强调色。85：数字不带百分号，充电只闪电。
+        BatteryBolt.Visibility = _batteryCharging
             ? Visibility.Visible : Visibility.Collapsed;
-        BatteryTrack.Visibility = _batteryCharging
-            ? Visibility.Collapsed : Visibility.Visible;
         BatteryPercentText.Visibility = _batteryCharging
             ? Visibility.Collapsed : Visibility.Visible;
-        BatteryPercentText.Text = $"{_batteryPercent}"; // 85：只留数字，去掉百分号（充电时只闪电不显示电量，见上）
-        if (_batteryCharging)
-        {
-            BatteryFullRing.Visibility = Visibility.Collapsed;
-            BatteryArc.Visibility = Visibility.Collapsed;
-            // C 弧：半径 17、中心 (20,20)，从右上 50° 逆时针绕左到右下 130°
-            var a0 = 50 * Math.PI / 180;
-            var a1 = 130 * Math.PI / 180;
-            var start = new Point(20 + 17 * Math.Sin(a0), 20 - 17 * Math.Cos(a0));
-            var end = new Point(20 + 17 * Math.Sin(a1), 20 - 17 * Math.Cos(a1));
-            var figure = new PathFigure { StartPoint = start };
-            figure.Segments.Add(new ArcSegment(end, new Size(17, 17), 0,
-                true, SweepDirection.Counterclockwise, true));
-            BatteryChargeArc.Data = new PathGeometry(new[] { figure });
-            return;
-        }
-        if (_batteryPercent >= 100)
-        {
-            BatteryFullRing.Visibility = Visibility.Visible;
-            BatteryArc.Visibility = Visibility.Collapsed;
-            return;
-        }
-        BatteryFullRing.Visibility = Visibility.Collapsed;
-        if (_batteryPercent <= 0)
-        {
-            BatteryArc.Visibility = Visibility.Collapsed;
-            return;
-        }
-        BatteryArc.Visibility = Visibility.Visible;
-        var angle = _batteryPercent / 100.0 * Math.PI * 2;
-        var arcEnd = new Point(20 + 17 * Math.Sin(angle), 20 - 17 * Math.Cos(angle));
-        var arcFigure = new PathFigure { StartPoint = new Point(20, 3) };
-        arcFigure.Segments.Add(new ArcSegment(arcEnd, new Size(17, 17), 0,
-            angle > Math.PI, SweepDirection.Clockwise, true));
-        BatteryArc.Data = new PathGeometry(new[] { arcFigure });
+        BatteryPercentText.Text = $"{_batteryPercent}";
     }
 
     private void ApplyAccent()

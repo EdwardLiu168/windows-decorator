@@ -231,9 +231,9 @@
     </Window.Resources>
 
     <Grid>
-        <Border x:Name="Capsule" Width="300" Height="46"
+        <Border x:Name="Capsule" Width="300" Height="48"
                 HorizontalAlignment="Center" VerticalAlignment="Top" Margin="0,12,0,0"
-                CornerRadius="23" BorderThickness="1"
+                CornerRadius="24" BorderThickness="1"
                 MouseLeftButtonUp="Capsule_MouseLeftButtonUp" PreviewMouseLeftButtonDown="Capsule_PreviewMouseLeftButtonDown" Cursor="Hand" ClipToBounds="True">
             <Border.Background>
                 <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
@@ -246,7 +246,7 @@
                 <SolidColorBrush Color="#40FFFFFF"/>
             </Border.BorderBrush>
             <Grid>
-                <Border x:Name="HighlightBorder" CornerRadius="23" IsHitTestVisible="False">
+                <Border x:Name="HighlightBorder" CornerRadius="24" IsHitTestVisible="False">
                     <Border.Background>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
                             <GradientStop Color="#59FFFFFF" Offset="0"/>
@@ -256,7 +256,7 @@
                         </LinearGradientBrush>
                     </Border.Background>
                 </Border>
-                <Grid x:Name="InnerGrid" Margin="18,10,18,12">
+                <Grid x:Name="InnerGrid" Margin="18,11,18,11">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/><RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
@@ -279,7 +279,7 @@
                                    FontSize="15" FontWeight="SemiBold" Margin="14,0"
                                    Typography.NumeralAlignment="Tabular"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        <Canvas x:Name="CapsuleLyricCanvas" Grid.Column="2" Height="20"
+                        <Canvas x:Name="CapsuleLyricCanvas" Grid.Column="2" Height="24"
                                 ClipToBounds="True" Visibility="Collapsed"
                                 VerticalAlignment="Center">
                             <TextBlock x:Name="CapsuleLyricText" Text=""
@@ -290,25 +290,16 @@
                                     VerticalAlignment="Center" Visibility="Collapsed" Opacity="0"
                                     RenderTransformOrigin="0.5,0.5">
                             <StackPanel.RenderTransform><ScaleTransform x:Name="PowerNoticeScale" ScaleX="0.6" ScaleY="0.6"/></StackPanel.RenderTransform>
+                            <!-- 87 简化：蓝圈 + 中间蓝色闪电（充电）/ 数字（断电） -->
                             <Grid Width="26" Height="26" VerticalAlignment="Center">
-                                <Ellipse x:Name="NoticeTrack" Width="21" Height="21" Stroke="#40FFFFFF"
+                                <Ellipse x:Name="NoticeCircle" Width="21" Height="21" Stroke="#38BDF8"
                                          StrokeThickness="3" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                <Ellipse x:Name="NoticeFullRing" Width="21" Height="21" StrokeThickness="3"
-                                         HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
-                                <Path x:Name="NoticeArc" StrokeThickness="3"
-                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                <Grid x:Name="NoticeChargeGroup" Visibility="Collapsed">
-                                    <Path x:Name="NoticeChargeArc" StrokeThickness="4"
-                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                    <Canvas x:Name="NoticeDots">
-                                        <Ellipse Width="3.6" Height="3.6" Canvas.Left="18.1" Canvas.Top="2.5"/>
-                                        <Ellipse Width="3.6" Height="3.6" Canvas.Left="21.3" Canvas.Top="6.8"/>
-                                        <Ellipse Width="3.6" Height="3.6" Canvas.Left="22.3" Canvas.Top="11.2"/>
-                                        <Ellipse Width="3.6" Height="3.6" Canvas.Left="21.3" Canvas.Top="15.7"/>
-                                        <Ellipse Width="3.6" Height="3.6" Canvas.Left="18.1" Canvas.Top="20"/>
-                                    </Canvas>
-                                    <Path Fill="#FACC15" Data="M15.3,3.6 L7.5,14.6 L12,14.6 L10.1,22.4 L18.5,11 L13.7,11 Z"/>
-                                </Grid>
+                                <Path x:Name="NoticeBolt" Fill="#38BDF8" Visibility="Collapsed"
+                                      Data="M15.3,3.6 L7.5,14.6 L12,14.6 L10.1,22.4 L18.5,11 L13.7,11 Z"/>
+                                <TextBlock x:Name="NoticePercentText" Text="" Foreground="White"
+                                           FontSize="9" FontWeight="SemiBold"
+                                           Typography.NumeralAlignment="Tabular"
+                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Grid>
                             <TextBlock x:Name="PowerNoticeText" Text="" Foreground="White" FontSize="13"
                                        FontWeight="SemiBold" Margin="7,0,0,0" VerticalAlignment="Center"
@@ -331,35 +322,19 @@
                                            FontSize="11" Margin="0,2,0,0"
                                            HorizontalAlignment="Right"/>
                             </StackPanel>
+                            <!-- 87 简化：蓝圈 + 中间蓝色闪电（充电）/ 数字（不充电），无绿弧无圆点 -->
                             <Grid x:Name="BatteryRing" Width="40" Height="40"
                                   VerticalAlignment="Center">
-                                <Ellipse x:Name="BatteryTrack" Width="34" Height="34" Stroke="#40FFFFFF"
+                                <Ellipse x:Name="BatteryCircle" Width="34" Height="34" Stroke="#38BDF8"
                                          StrokeThickness="4.5" HorizontalAlignment="Center"
                                          VerticalAlignment="Center"/>
-                                <Ellipse x:Name="BatteryFullRing" Width="34" Height="34"
-                                         StrokeThickness="4.5" HorizontalAlignment="Center"
-                                         VerticalAlignment="Center" Visibility="Collapsed"/>
-                                <Path x:Name="BatteryArc" StrokeThickness="4.5"
-                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <Path x:Name="BatteryBolt" Fill="#38BDF8" Visibility="Collapsed"
+                                      Data="M23.5,5.5 L11.5,22.5 L18.5,22.5 L15.5,34.5 L28.5,17 L21,17 Z"/>
                                 <TextBlock x:Name="BatteryPercentText" Text="" Foreground="White"
-                                           FontSize="10" FontWeight="SemiBold"
+                                           FontSize="11" FontWeight="SemiBold"
                                            Typography.NumeralAlignment="Tabular"
                                            HorizontalAlignment="Center"
                                            VerticalAlignment="Center"/>
-                                <!-- 79 充电态（Edward 样本）：左粗 C 弧 + 右 5 圆点 + 中间大闪电 -->
-                                <Grid x:Name="BatteryChargeGroup" Visibility="Collapsed">
-                                    <Path x:Name="BatteryChargeArc" StrokeThickness="6"
-                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
-                                    <Canvas x:Name="BatteryDots">
-                                        <Ellipse Width="5.4" Height="5.4" Canvas.Left="27.8" Canvas.Top="3.9"/>
-                                        <Ellipse Width="5.4" Height="5.4" Canvas.Left="32.8" Canvas.Top="10.4"/>
-                                        <Ellipse Width="5.4" Height="5.4" Canvas.Left="34.3" Canvas.Top="17.3"/>
-                                        <Ellipse Width="5.4" Height="5.4" Canvas.Left="32.8" Canvas.Top="24.2"/>
-                                        <Ellipse Width="5.4" Height="5.4" Canvas.Left="27.8" Canvas.Top="30.7"/>
-                                    </Canvas>
-                                    <Path x:Name="BatteryBolt" Fill="#FACC15"
-                                          Data="M23.5,5.5 L11.5,22.5 L18.5,22.5 L15.5,34.5 L28.5,17 L21,17 Z"/>
-                                </Grid>
                             </Grid>
                         </StackPanel>
                     </Grid>
