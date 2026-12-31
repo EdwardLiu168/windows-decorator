@@ -202,35 +202,63 @@ pub mod imp {
     }
     pub fn brightness_set(v: f32) {
         use windows::Win32::System::Wmi::*;
-        let Some(svc) = wmi_connect() else { return };
+        let Some(svc) = wmi_connect() else {
+            eprintln!("[brightness] connect failed"); return;
+        };
         let Some(obj) = wmi_query_first(&svc, "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE")
             .or_else(|| wmi_query_first(&svc, "SELECT * FROM WmiMonitorBrightnessMethods"))
-        else { return };
+        else { eprintln!("[brightness] no WmiMonitorBrightnessMethods instance (内屏?)"); return; };
         unsafe {
-            // 实例路径 __PATH
             let mut path_var = windows::core::VARIANT::default();
-            if obj.Get(PCWSTR(wide("__PATH").as_ptr()), 0, &mut path_var, None, None).is_err() { return; }
+            if obj.Get(PCWSTR(wide("__PATH").as_ptr()), 0, &mut path_var, None, None).is_err() {
+                eprintln!("[brightness] __PATH read failed"); return;
+            }
             let Ok(path) = windows::core::BSTR::try_from(&path_var) else { return };
-            // 方法入参
+            // 规范路径：从类对象 GetMethod 取入参类（实例上 GetMethod 部分机型返回无效操作，
+            // C# InvokeMethod 内部走的也是类定义）
+            let class_path = windows::core::BSTR::from("WmiMonitorBrightnessMethods");
+            let mut class_obj = None;
+            let class_obj = match svc.GetObject(&class_path, Default::default(), None, Some(&mut class_obj), None) {
+                Ok(()) => class_obj,
+                Err(e) => { eprintln!("[brightness] GetObject class failed: {e:?}"); None }
+            };
+            let method_src = class_obj.as_ref().unwrap_or(&obj);
             let mut in_class = None;
-            if obj.GetMethod(PCWSTR(wide("WmiSetBrightness").as_ptr()), 0,
-                             &mut in_class, std::ptr::null_mut()).is_err() { return; }
+            if let Err(e) = method_src.GetMethod(PCWSTR(wide("WmiSetBrightness").as_ptr()), 0,
+                             &mut in_class, std::ptr::null_mut()) {
+                eprintln!("[brightness] GetMethod failed: {e:?}"); return;
+            }
             let Some(in_class) = in_class else { return };
             let Ok(in_inst) = in_class.SpawnInstance(0) else { return };
-            // Level 档位吸附（第 17 条 C# 同逻辑）：任意值很多笔记本驱动会忽略
             let target = (v.clamp(0.0, 1.0) * 100.0).round() as i32;
             let snapped = brightness_levels(&svc)
                 .and_then(|levels| levels.into_iter()
                     .min_by_key(|l| (*l as i32 - target).abs()))
                 .map(|l| l as i32)
                 .unwrap_or(target);
-            // 类型对齐 C#：Timeout 是 uint32、Brightness 是 uint8，i32 会 TYPE_MISMATCH
             let var_t = windows::core::VARIANT::from(1u32);
-            let _ = in_inst.Put(PCWSTR(wide("Timeout").as_ptr()), 0, &var_t, 0);
+            if let Err(e) = in_inst.Put(PCWSTR(wide("Timeout").as_ptr()), 0, &var_t, 0) {
+                eprintln!("[brightness] Put Timeout failed: {e:?}");
+            }
             let var_b = windows::core::VARIANT::from(snapped.clamp(0, 100) as u8);
-            let _ = in_inst.Put(PCWSTR(wide("Brightness").as_ptr()), 0, &var_b, 0);
+            if let Err(e) = in_inst.Put(PCWSTR(wide("Brightness").as_ptr()), 0, &var_b, 0) {
+                eprintln!("[brightness] Put Brightness failed: {e:?}");
+            }
             let method = windows::core::BSTR::from("WmiSetBrightness");
-            let _ = svc.ExecMethod(&path, &method, Default::default(), None, &in_inst, None, None);
+            let mut out_obj = None;
+            match svc.ExecMethod(&path, &method, Default::default(), None,
+                                 &in_inst, Some(&mut out_obj), None) {
+                Ok(()) => {
+                    if let Some(out) = out_obj {
+                        if let Some(rv) = variant_u8(&out, "ReturnValue") {
+                            if rv != 0 {
+                                eprintln!("[brightness] WmiSetBrightness ReturnValue={rv} target={snapped}");
+                            }
+                        }
+                    }
+                }
+                Err(e) => eprintln!("[brightness] ExecMethod failed: {e:?} target={snapped}"),
+            }
         }
     }
 

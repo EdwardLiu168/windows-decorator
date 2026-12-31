@@ -79,6 +79,7 @@ struct App {
     bright_rx: Receiver<Option<f32>>,
     bright_set_tx: std::sync::mpsc::Sender<f32>,
     brightness_known: bool,
+    brightness_set_at: Option<Instant>,
     sort_anim_at: Option<Instant>,
     sort_btn_rect: Option<Rect>,
     drag_moved: f32,
@@ -372,6 +373,7 @@ impl App {
             bright_rx,
             bright_set_tx,
             brightness_known: false,
+            brightness_set_at: None,
             sort_anim_at: None,
             sort_btn_rect: None,
             drag_moved: 0.0,
@@ -832,7 +834,13 @@ impl eframe::App for App {
             }
         }
         while let Ok(b) = self.bright_rx.try_recv() {
-            if let Some(v) = b { self.s.brightness = v; self.brightness_known = true; }
+            if let Some(v) = b {
+                self.brightness_known = true;
+                // 用户刚拖过滑杆 2s 内不让读回值覆盖（WMI 生效有延迟，旧版拖动被拽回）
+                let recent_set = self.brightness_set_at
+                    .map(|t| t.elapsed() < Duration::from_secs(2)).unwrap_or(false);
+                if !recent_set { self.s.brightness = v; }
+            }
         }
         while let Ok(res) = self.city_rx.as_ref().map(|rx| rx.try_recv()).unwrap_or(Err(std::sync::mpsc::TryRecvError::Empty)) {
             self.city_results = res;
@@ -1571,7 +1579,7 @@ impl App {
             if draw_slider(ui, rect, val, 0.0..=1.0, accent) {
                 // 真实系统控制（第 5/17 条）
                 if i == 0 { system::volume_set(*val); }
-                else { let _ = self.bright_set_tx.send(*val); }
+                else { self.brightness_set_at = Some(Instant::now()); let _ = self.bright_set_tx.send(*val); }
                 self.s.save();
             }
         }
