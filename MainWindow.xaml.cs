@@ -555,8 +555,6 @@ public partial class MainWindow : Window
                 ProgressFill.Width = ProgressTrack.ActualWidth *
                     Math.Clamp(_media.Position.TotalSeconds / _media.Duration.TotalSeconds, 0, 1);
             var liked = _settings.Settings.LikedSongs.Contains(_media.Title + "|" + _media.Artist);
-            LikeIcon.Fill = Brush(liked ? "#FB7185" : "Transparent");
-            LikeIcon.Stroke = Brush(liked ? "#FB7185" : "#FFFFFF");
             LyricToggleButton.Foreground = Brush(
                 _settings.Settings.LyricOnIsland ? "#4ADE80" : "#FFFFFF");
         }
