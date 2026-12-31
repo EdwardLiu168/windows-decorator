@@ -310,8 +310,36 @@ fn fetch_open_meteo(lat: f64, lon: f64, city: &str) -> Option<Weather> {
     Some(w)
 }
 
-/// 自动定位：IP 定位（ip-api，C# 版系统定位优先、IP 兜底；Rust 版先 IP，代理下可能偏，
-/// 手动城市完全覆盖 第 36/44 条）。失败才武汉兜底。
+/// 系统定位优先（对照 C# WeatherService.LocateAsync）：Windows Geolocator
+/// （WiFi 定位，需系统定位权限）→ BigDataCloud 反查城市名；失败才 IP 兜底。
+#[cfg(windows)]
+fn system_locate() -> Option<(f64, f64, String)> {
+    use windows::Devices::Geolocation::Geolocator;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    unsafe { let _ = CoInitializeEx(None, COINIT_MULTITHREADED); }
+    let geo = Geolocator::new().ok()?;
+    // windows crate 只暴露无参版（C# 用 1h 缓存/8s 超时版）；天气在后台线程拉，
+    // 系统定位慢只延迟天气首屏，不阻塞 UI，失败/无权限走 IP 兜底
+    let pos = geo.GetGeopositionAsync().ok()?.get().ok()?;
+    let point = pos.Coordinate().ok()?.Point().ok()?.Position().ok()?;
+    let (lat, lon) = (point.Latitude, point.Longitude);
+    if lat == 0.0 && lon == 0.0 { return None; }
+    let city = get_json(&format!(
+        "https://api.bigdatacloud.net/data/reverse-geocode-client?latitude={lat}&longitude={lon}&localityLanguage=zh"),
+        None)
+        .and_then(|v| v["city"].as_str().map(|c| c.to_string()))
+        .unwrap_or_default();
+    eprintln!("[weather] system locate {lat:.3},{lon:.3} {city}");
+    Some((lat, lon, city))
+}
+#[cfg(not(windows))]
+fn system_locate() -> Option<(f64, f64, String)> { None }
+
+/// 自动定位：系统定位优先、IP 兜底（代理下 IP 可能偏到外地），
+/// 手动城市完全覆盖（36/44 条）。全失败才武汉兜底。
+fn auto_locate() -> Option<(f64, f64, String)> {
+    system_locate().or_else(ip_locate)
+}
 fn ip_locate() -> Option<(f64, f64, String)> {
     let v = get_json("http://ip-api.com/json/?lang=zh-CN&fields=status,city,lat,lon", None)?;
     if v["status"].as_str() != Some("success") { return None; }
@@ -346,7 +374,7 @@ pub fn fetch(manual_city: &str) -> Option<Weather> {
             geocode(manual_name).unwrap_or((30.5928, 114.3055, manual_name.to_string()))
         };
         (manual_name.to_string(), lat, lon, name)
-    } else if let Some((lat, lon, city)) = ip_locate() {
+    } else if let Some((lat, lon, city)) = auto_locate() {
         if city.is_empty() { ("武汉".into(), 30.5928, 114.3055, "武汉市".into()) }
         else { (city.clone(), lat, lon, city) }
     } else {
