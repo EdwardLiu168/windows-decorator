@@ -652,8 +652,12 @@ fn draw_control(p: &egui::Painter, center: Pos2, kind: &str, scale: f32) {
                       Rounding::same((rad * scale) as u8), Color32::WHITE);
     };
     let tri = |pts: [(f32, f32); 3]| {
+        // 尖角圆角化：粗描边 + 三顶点圆点，三角不再扎眼
         p.add(egui::Shape::convex_polygon(pts.iter().map(|&(x, y)| pt(x, y)).collect(),
-            Color32::WHITE, Stroke::new(3.0 * scale, Color32::WHITE)));
+            Color32::WHITE, Stroke::new(4.0 * scale, Color32::WHITE)));
+        for &(x, y) in &pts {
+            p.circle_filled(pt(x, y), 2.0 * scale, Color32::WHITE);
+        }
     };
     match kind {
         "prev" => { rr(3.0, 5.0, 5.0, 18.0, 2.5); tri([(24.0, 6.0), (12.0, 14.0), (24.0, 22.0)]); }
@@ -1518,7 +1522,14 @@ impl App {
         // 中：时间（等宽数字不抖，第 12 条）
         let clock = format!("{:02}:{:02}", d.hour, d.minute);
         let clock_w = text_w(&p, &clock, digits(15.0));
-        let clock_x = if lyric_mode { x + clock_w / 2.0 } else { island.center().x };
+        // 防重叠（第 1 条）：时间在天气段与音乐符之间的剩余空间居中，
+        // 天气文字再长也不许压到时间上（旧版死居中必重叠）
+        let clock_x = if lyric_mode {
+            x + clock_w / 2.0
+        } else {
+            let right_bound = island.max.x - if self.media.playing { 42.0 } else { 18.0 };
+            ((x + right_bound) / 2.0).max(x + clock_w / 2.0 + 8.0)
+        };
         p.text(pos2(clock_x, cy), Align2::CENTER_CENTER, &clock, digits(15.0), Color32::WHITE);
 
         if lyric_mode {
@@ -1995,7 +2006,9 @@ impl App {
         if let Some(w) = &self.weather {
             let night0 = { let d = calendar::now_local(); d.hour >= 19 || d.hour < 6 };
             let mut kinds = vec![weather_kind(w.code, night0)];
-            kinds.extend(w.hourly.iter().map(|h| weather_kind(h.code, night0)));
+            // 逐小时按各自昼夜取图，预载必须昼夜两套都备（旧版只备当前昼夜，
+            // 白天看夜里逐小时图标全缺、夜里反之）
+            kinds.extend(w.hourly.iter().map(|h| weather_kind(h.code, h.hour >= 19 || h.hour < 6)));
             kinds.extend(w.daily.iter().map(|d| weather_kind(d.code, false)));
             for k in kinds {
                 if let Some(b64) = assets::weather_icon(k) {
