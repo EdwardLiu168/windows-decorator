@@ -248,6 +248,8 @@ public partial class MainWindow : Window
         WarningPriorityCheck.IsChecked = s.WarningTopPriority;
         MusicLockCheck.IsChecked = s.MusicSelectorLock;
         DragPositionCheck.IsChecked = s.DragPositionEnabled;
+        DateInfoCheck.IsChecked = s.ShowDateInfo;
+        BatteryCheck.IsChecked = s.ShowBattery;
         HotkeyText.Text = $"呼出快捷键：{s.HotkeyText}";
         BuildCityChips();
         LyricText.FontSize = s.LyricFontSize;
@@ -540,6 +542,7 @@ public partial class MainWindow : Window
     private async Task RefreshFastAsync()
     {
         ClockText.Text = DateTime.Now.ToString("HH:mm");
+        UpdateDateBattery();
         var cpu = _systemMonitor.GetCpuPercent();
         var (usedGb, totalGb, memPercent) = _systemMonitor.GetMemory();
         CpuText.Text = $"CPU {cpu:0}%";
@@ -1222,7 +1225,7 @@ public partial class MainWindow : Window
         if (_expanded && _page != "main")
         {
             Grid.SetColumn(ClockText, 0);
-            Grid.SetColumnSpan(ClockText, 4);
+            Grid.SetColumnSpan(ClockText, 5);
             ClockText.Margin = new Thickness(0);
         }
         else
@@ -1303,6 +1306,8 @@ public partial class MainWindow : Window
         {
             // 先淡出音符、齿轮等动画末段再淡入，避免过渡中在右上角重叠
             FadeTo(MusicNoteText, false);
+            UpdateDateBattery();
+            UpdateTopInfoVisibility(fadeIn: true);
             SettingsButton.Opacity = 0;
             CapsuleLyricCanvas.Visibility = Visibility.Collapsed;
             WeatherCapsuleText.Visibility = Visibility.Visible;
@@ -1318,6 +1323,7 @@ public partial class MainWindow : Window
             // 齿轮/返回先淡出再收起，音符等收起完成才回来，永不重叠
             FadeTo(SettingsButton, false);
             FadeTo(BackButton, false);
+            FadeTo(TopInfoPanel, false);
             UpdateCapsuleLayout(animate: true);
         }
     }
@@ -2318,6 +2324,91 @@ public partial class MainWindow : Window
         catch { }
     }
 
+    // ---------- 77：大岛顶部日期/农历/节日 + 电量圆环 ----------
+    private string _dateInfoKey = "";
+    private int _batteryPercent = -1;
+    private bool _batteryCharging;
+    private bool _hasBattery;
+
+    private void UpdateTopInfoVisibility(bool fadeIn = false)
+    {
+        var s = _settings.Settings;
+        DateInfoPanel.Visibility = s.ShowDateInfo
+            ? Visibility.Visible : Visibility.Collapsed;
+        BatteryRing.Visibility = s.ShowBattery && _hasBattery
+            ? Visibility.Visible : Visibility.Collapsed;
+        var show = _expanded && (s.ShowDateInfo || (s.ShowBattery && _hasBattery));
+        if (show && fadeIn) FadeTo(TopInfoPanel, true);
+        else TopInfoPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (show) TopInfoPanel.Opacity = fadeIn ? TopInfoPanel.Opacity : 1;
+    }
+
+    private void UpdateDateBattery()
+    {
+        var now = DateTime.Now;
+        var key = now.ToString("yyyy-MM-dd");
+        if (key != _dateInfoKey)
+        {
+            _dateInfoKey = key;
+            var festival = CalendarService.FestivalText(now);
+            SolarDateText.Text = $"{now.Month}月{now.Day}日 {CalendarService.WeekText(now)}" +
+                (festival.Length > 0 ? $" · {festival}" : "");
+            var lunar = CalendarService.LunarText(now);
+            LunarDateText.Text = lunar.Length > 0 ? $"农历{lunar}" : "";
+        }
+        var (hasBattery, percent, charging) = CalendarService.Battery();
+        if (hasBattery != _hasBattery || percent != _batteryPercent ||
+            charging != _batteryCharging)
+        {
+            _hasBattery = hasBattery;
+            _batteryPercent = percent;
+            _batteryCharging = charging;
+            UpdateBatteryRing();
+            if (_expanded) UpdateTopInfoVisibility();
+        }
+    }
+
+    private void UpdateBatteryRing(Color? accentOverride = null)
+    {
+        if (BatteryArc is null) return;
+        var accent = accentOverride ?? (_settings.Settings.AccentFollow &&
+                _settings.Settings.AlbumColor
+            ? EnsureAccentContrast(_albumAccent)
+            : EnsureAccentContrast(
+                (Color)ColorConverter.ConvertFromString(_settings.Settings.ManualAccent)));
+        var ringColor = _batteryCharging ? Color.FromRgb(0x4A, 0xDE, 0x80)
+            : _batteryPercent is >= 0 and <= 20 ? Color.FromRgb(0xF8, 0x71, 0x71)
+            : accent;
+        var brush = new SolidColorBrush(ringColor);
+        BatteryFullRing.Stroke = brush;
+        BatteryArc.Stroke = brush;
+        BatteryBolt.Visibility = _batteryCharging
+            ? Visibility.Visible : Visibility.Collapsed;
+        BatteryPercentText.Visibility = _batteryCharging
+            ? Visibility.Collapsed : Visibility.Visible;
+        BatteryPercentText.Text = $"{_batteryPercent}%";
+        // 圆环弧线：顶部起顺时针，半径 15（36 画布中心 18,18）
+        if (_batteryPercent >= 100)
+        {
+            BatteryFullRing.Visibility = Visibility.Visible;
+            BatteryArc.Visibility = Visibility.Collapsed;
+            return;
+        }
+        BatteryFullRing.Visibility = Visibility.Collapsed;
+        if (_batteryPercent <= 0)
+        {
+            BatteryArc.Visibility = Visibility.Collapsed;
+            return;
+        }
+        BatteryArc.Visibility = Visibility.Visible;
+        var angle = _batteryPercent / 100.0 * Math.PI * 2;
+        var end = new Point(18 + 15 * Math.Sin(angle), 18 - 15 * Math.Cos(angle));
+        var figure = new PathFigure { StartPoint = new Point(18, 3) };
+        figure.Segments.Add(new ArcSegment(end, new Size(15, 15), 0,
+            angle > Math.PI, SweepDirection.Clockwise, true));
+        BatteryArc.Data = new PathGeometry(new[] { figure });
+    }
+
     private void ApplyAccent()
     {
         // 41：强调色跟随专辑/背景色（平滑由专辑色过渡驱动），问候语同步
@@ -2331,6 +2422,7 @@ public partial class MainWindow : Window
             Resources["AccentBrush"] = new SolidColorBrush(accent);
         GreetingText.Foreground = new SolidColorBrush(accent);
         MusicNoteText.Foreground = new SolidColorBrush(accent);
+        UpdateBatteryRing(accent);
         // 67：词按钮开=实心强调色药丸+圆点+对比字，关=描边药丸+暗字无圆点，一眼可辨
         var lyricOn = _settings.Settings.LyricOnIsland;
         // 药丸底压暗一档跟强调色走，不刺眼；开=实心+圆点+粗字，关=描边幽灵+暗字，形状也不同
@@ -2447,9 +2539,12 @@ public partial class MainWindow : Window
         s.WarningTopPriority = WarningPriorityCheck.IsChecked == true;
         s.MusicSelectorLock = MusicLockCheck.IsChecked == true;
         s.DragPositionEnabled = DragPositionCheck.IsChecked == true;
+        s.ShowDateInfo = DateInfoCheck.IsChecked == true;
+        s.ShowBattery = BatteryCheck.IsChecked == true;
         _mediaService.SelectorLocked = s.MusicSelectorLock;
         _settings.Save();
         ApplyAccent();
+        UpdateTopInfoVisibility();
         UpdateCapsuleLayout(animate: true);
     }
 

@@ -261,9 +261,11 @@ public sealed class WeatherService
         var advice = "";
         if (Pick(root, "life_indices", "indices", "life_index") is
             { ValueKind: JsonValueKind.Array } idx)
-            advice = string.Join("；", idx.EnumerateArray().Take(3).Select(i =>
-                PickStr(i, "", "name", "title") + " " +
-                PickStr(i, "", "level", "category", "text", "desc")).Where(x => x.Trim().Length > 1));
+            // 76：结论式措辞，如「穿衣较冷 · 不用带伞 · 防晒强」
+            advice = string.Join(" · ", idx.EnumerateArray().Take(5).Select(i =>
+                ConclusionAdvice(PickStr(i, "", "name", "title"),
+                    PickStr(i, "", "level", "category", "text", "desc")))
+                .Where(x => x.Length > 0));
         if (string.IsNullOrWhiteSpace(advice))
             advice = LifeAdvice(temp, 0, daily.FirstOrDefault()?.PrecipProb ?? 0, null, 0, windKmh);
 
@@ -441,22 +443,37 @@ public sealed class WeatherService
         return null;
     }
 
+    /// <summary>76：晴川生活指数改结论式：「穿衣 较冷」→「穿衣较冷」，
+    /// 「带伞 不带伞」→「不用带伞」，「防晒 强」→「防晒强」。</summary>
+    private static string ConclusionAdvice(string name, string level)
+    {
+        name = name.Trim(); level = level.Trim();
+        if (name.Length == 0) return level;
+        if (level.Length == 0) return "";
+        if (name.Contains("伞"))
+            return level.Contains("不") ? "不用带伞" : "记得带伞";
+        if (level == name) return name;
+        if (level.StartsWith(name)) return level;
+        if (level.StartsWith("不")) return "不用" + name;
+        return name + level;
+    }
+
     private static string LifeAdvice(double temp, int code, int precipProb,
         int? aqi, double uvMax, double gustKmh)
     {
-        var tips = new List<string>();
-        if (precipProb >= 50 || code is >= 51 and <= 67 or >= 80 and <= 82 or >= 95)
-            tips.Add("记得带伞");
-        if (aqi is >= 151) tips.Add("空气较差，出门戴口罩");
-        else if (aqi is >= 101) tips.Add("敏感人群减少户外活动");
-        if (temp <= 5) tips.Add("天冷，穿厚外套注意保暖");
-        else if (temp <= 12) tips.Add("偏凉，适合外套+长裤");
-        else if (temp >= 32) tips.Add("高温，多喝水防中暑");
-        else if (temp >= 26) tips.Add("偏热，穿短袖注意防晒");
-        if (uvMax >= 6) tips.Add("紫外线强，做好防晒");
-        if (gustKmh >= 50) tips.Add("风大，远离广告牌和高空坠物");
-        if (tips.Count == 0) tips.Add("天气不错，适合出门走走");
-        return string.Join("；", tips) + "。";
+        // 76：与晴川指数同一结论式格式
+        var tips = new List<string>
+        {
+            temp <= 5 ? "穿衣厚重保暖" : temp <= 12 ? "穿衣较冷" :
+            temp <= 20 ? "穿衣舒适" : temp <= 27 ? "穿衣较热" : "穿衣炎热防暑",
+            precipProb >= 50 || code is >= 51 and <= 67 or >= 80 and <= 82 or >= 95
+                ? "记得带伞" : "不用带伞",
+            uvMax >= 8 ? "防晒很强" : uvMax >= 6 ? "防晒强" :
+            uvMax >= 3 ? "防晒中等" : "防晒弱",
+        };
+        if (aqi is >= 151) tips.Add("空气差戴口罩");
+        if (gustKmh >= 50) tips.Add("风大注意安全");
+        return string.Join(" · ", tips);
     }
 
     public static string AqiLabel(int? aqi) => aqi switch

@@ -34,6 +34,8 @@ public sealed class AppSettings
     public uint HotkeyVk { get; set; } = 0x20; // Space
     public string HotkeyText { get; set; } = "Ctrl+Shift+空格";
     public List<string> RecentCities { get; set; } = new(); // 51
+    public bool ShowDateInfo { get; set; } = true;  // 77 大岛顶部日期/农历/节日
+    public bool ShowBattery { get; set; } = true;   // 77 大岛顶部电量圆环
 }
 
 public sealed class SettingsService

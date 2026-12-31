@@ -274,6 +274,7 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                             <ContentControl x:Name="WeatherIconHost" Width="22" Height="22"
@@ -296,6 +297,38 @@
                                    Foreground="#4ADE80" FontWeight="Bold" Margin="8,0,3,0"
                                    HorizontalAlignment="Right" VerticalAlignment="Center"
                                    Visibility="Collapsed"/>
+                        <!-- 77：大岛顶部右侧阳历/阴历/星期/节日 + 电量圆环（默认开，设置可关） -->
+                        <StackPanel x:Name="TopInfoPanel" Grid.Column="4" Orientation="Horizontal"
+                                    Margin="10,0,2,0" VerticalAlignment="Center"
+                                    Visibility="Collapsed">
+                            <StackPanel x:Name="DateInfoPanel" VerticalAlignment="Center"
+                                        Margin="0,0,10,0">
+                                <TextBlock x:Name="SolarDateText" Text="" Foreground="White"
+                                           FontSize="12" FontWeight="SemiBold"
+                                           HorizontalAlignment="Right"/>
+                                <TextBlock x:Name="LunarDateText" Text="" Foreground="#99FFFFFF"
+                                           FontSize="11" Margin="0,2,0,0"
+                                           HorizontalAlignment="Right"/>
+                            </StackPanel>
+                            <Grid x:Name="BatteryRing" Width="36" Height="36"
+                                  VerticalAlignment="Center">
+                                <Ellipse Width="33" Height="33" Stroke="#33FFFFFF"
+                                         StrokeThickness="3" HorizontalAlignment="Center"
+                                         VerticalAlignment="Center"/>
+                                <Ellipse x:Name="BatteryFullRing" Width="33" Height="33"
+                                         StrokeThickness="3" HorizontalAlignment="Center"
+                                         VerticalAlignment="Center" Visibility="Collapsed"/>
+                                <Path x:Name="BatteryArc" StrokeThickness="3"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <TextBlock x:Name="BatteryPercentText" Text="" Foreground="White"
+                                           FontSize="9" FontWeight="SemiBold"
+                                           Typography.NumeralAlignment="Tabular"
+                                           HorizontalAlignment="Center"
+                                           VerticalAlignment="Center"/>
+                                <Path x:Name="BatteryBolt" Fill="#FACC15" Visibility="Collapsed"
+                                      Data="M19.5,7 L12.5,19.5 L17,19.5 L15.5,29 L23.5,16 L18.8,16 Z"/>
+                            </Grid>
+                        </StackPanel>
                     </Grid>
 
                     <!-- 展开区 -->
@@ -652,6 +685,12 @@
                                           Foreground="White"
                                           Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
                                 <CheckBox x:Name="DragPositionCheck" Content="允许拖动岛改变横向位置"
+                                          Foreground="White" Margin="0,12,0,0"
+                                          Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
+                                <CheckBox x:Name="DateInfoCheck" Content="大岛顶部显示日期/农历/节日"
+                                          Foreground="White" Margin="0,12,0,0"
+                                          Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
+                                <CheckBox x:Name="BatteryCheck" Content="大岛顶部显示电量圆环"
                                           Foreground="White" Margin="0,12,0,0"
                                           Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
                                 <TextBlock Text="岛大小缩放" Foreground="White" FontSize="13" Margin="0,12,0,0"/>
