@@ -53,7 +53,7 @@ public static class WeatherIcons
         var geo = new GeometryGroup { FillRule = FillRule.EvenOdd };
         geo.Children.Add(new EllipseGeometry(new Point(cx, cy), r, r));
         geo.Children.Add(new EllipseGeometry(new Point(cx + r * 0.55, cy - r * 0.35), r * 0.85, r * 0.85));
-        c.Children.Add(new Path { Data = geo, Fill = B("#FDE68A") });
+        c.Children.Add(new System.Windows.Shapes.Path { Data = geo, Fill = B("#FDE68A") });
         // 小星星
         Place(c, Ell(0, 0, 2.6, 2.6, "#FFF7D6"), cx + r * 0.75, cy + r * 0.45);
         Place(c, Ell(0, 0, 1.8, 1.8, "#FFF7D6"), cx + r * 0.35, cy + r * 0.95);
@@ -152,7 +152,7 @@ public static class WeatherIcons
         if (kind == "warning")
         {
             // 39：圆角三角 + 渐变 + 形绘制感叹号，不再用粗糙文字
-            var tri = new Path
+            var tri = new System.Windows.Shapes.Path
             {
                 Data = Geometry.Parse("M16,3.5 L28.5,25.5 Q29.8,28.5 26.5,28.5 L5.5,28.5 Q2.2,28.5 3.5,25.5 Z"),
                 Fill = new LinearGradientBrush(
