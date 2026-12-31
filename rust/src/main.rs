@@ -1238,9 +1238,18 @@ impl eframe::App for App {
                     };
                     let (br, bgc, bb) = (base.r() as f32, base.g() as f32, base.b() as f32);
                     // 第一层 Capsule.Background：白 0x66@0 → 岛色 0xCC*op@0.45 → 岛色 0xE0*op@1
-                    let layer1 = [(0.0, [255.0, 255.0, 255.0, 0x66 as f32]),
-                                  (0.45, [br, bgc, bb, 0xCC as f32 * op]),
-                                  (1.0, [br, bgc, bb, 0xE0 as f32 * op])];
+                    // 专辑色竖向渐变：顶部浅（向白混 35%）→ 中部原色 → 底部深（压暗 45%）
+                    let album_on = self.s.album_color && self.album_bg.is_some();
+                    let layer1 = if album_on {
+                        [(0.0, [br + (255.0 - br) * 0.35, bgc + (255.0 - bgc) * 0.35,
+                                bb + (255.0 - bb) * 0.35, 0xCC as f32 * op]),
+                         (0.45, [br, bgc, bb, 0xD6 as f32 * op]),
+                         (1.0, [br * 0.55, bgc * 0.55, bb * 0.55, 0xE8 as f32 * op])]
+                    } else {
+                        [(0.0, [255.0, 255.0, 255.0, 0x66 as f32]),
+                         (0.45, [br, bgc, bb, 0xCC as f32 * op]),
+                         (1.0, [br, bgc, bb, 0xE0 as f32 * op])]
+                    };
                     // 第二层 HighlightBorder：白 0x59@0 → #331A1A20@0.35 → #401A1A20@0.8 → 白 0x1A@1
                     let layer2 = [(0.0, [255.0, 255.0, 255.0, 0x59 as f32]),
                                   (0.35, [0x1A as f32, 0x1A as f32, 0x20 as f32, 0x33 as f32]),
