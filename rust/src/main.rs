@@ -632,12 +632,15 @@ fn draw_control(p: &egui::Painter, center: Pos2, kind: &str, scale: f32) {
     }
 }
 /// 自定义滑杆：C# 样式 轨道5px #33FFFFFF + 强调色填充 + 白色16px圆钮
-fn draw_slider(ui: &mut egui::Ui, rect: Rect, value: &mut f32, range: std::ops::RangeInclusive<f32>, accent: Color32) -> bool {
-    let resp = ui.interact(rect, egui::Id::new(("slider", rect.min.x as i32, rect.min.y as i32)), Sense::click_and_drag());
+fn draw_slider(ui: &mut egui::Ui, rect: Rect, value: &mut f32, range: std::ops::RangeInclusive<f32>, accent: Color32, id: &str) -> bool {
+    // 稳定 Id（不能用 rect 位置：缩放改变 zoom 后位置变、拖拽身份丢失，只能拖一点）
+    let resp = ui.interact(rect, egui::Id::new(("slider", id)), Sense::click_and_drag());
     let (lo, hi) = (*range.start(), *range.end());
     let mut changed = false;
     if resp.dragged() || resp.clicked() {
-        if let Some(pos) = resp.interact_pointer_pos() {
+        let pointer = resp.interact_pointer_pos()
+            .or_else(|| ui.ctx().input(|i| i.pointer.latest_pos()));
+        if let Some(pos) = pointer {
             let t = ((pos.x - rect.min.x - 8.0) / (rect.width() - 16.0)).clamp(0.0, 1.0);
             let v = lo + t * (hi - lo);
             if (v - *value).abs() > f32::EPSILON { *value = v; changed = true; }
@@ -1622,7 +1625,7 @@ impl App {
             p.text(pos2(x + card_w - 4.0, y + 6.0), Align2::RIGHT_CENTER,
                    label_pct, digits(11.0), muted);
             let rect = Rect::from_min_size(pos2(x, y + 14.0), vec2(card_w - 4.0, 22.0));
-            if draw_slider(ui, rect, val, 0.0..=1.0, accent) {
+            if draw_slider(ui, rect, val, 0.0..=1.0, accent, labels[i]) {
                 // 真实系统控制（第 5/17 条）
                 if i == 0 { system::volume_set(*val); }
                 else { self.brightness_set_at = Some(Instant::now()); let _ = self.bright_set_tx.send(*val); }
@@ -2194,7 +2197,7 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(*label).color(*col).size(12.0));
                                 let (r, _) = ui.allocate_exact_size(vec2(280.0, 18.0), Sense::hover());
-                                hit = draw_slider(ui, r, &mut v, 0.0..=255.0, accent);
+                                hit = draw_slider(ui, r, &mut v, 0.0..=255.0, accent, label);
                             });
                             if hit {
                                 rgb[i] = v;
@@ -2409,7 +2412,7 @@ fn slider_row_accent(ui: &mut egui::Ui, label: &str, value: &mut f32,
               range: std::ops::RangeInclusive<f32>, accent: Color32) -> bool {
     ui.label(egui::RichText::new(label).color(Color32::WHITE).size(13.0));
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-    let changed = draw_slider(ui, r, value, range, accent);
+    let changed = draw_slider(ui, r, value, range, accent, label);
     ui.add_space(6.0);
     changed
 }
