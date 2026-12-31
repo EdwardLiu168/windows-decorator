@@ -285,6 +285,35 @@
                             <TextBlock x:Name="CapsuleLyricText" Text=""
                                        Foreground="#7DD3FC" FontSize="13"/>
                         </Canvas>
+                        <!-- 82 插电/断电通知：样本电量图标+百分比，优先级 预警>通知>歌词 -->
+                        <StackPanel x:Name="PowerNoticePanel" Grid.Column="2" Orientation="Horizontal"
+                                    VerticalAlignment="Center" Visibility="Collapsed" Opacity="0"
+                                    RenderTransformOrigin="0.5,0.5">
+                            <StackPanel.RenderTransform><ScaleTransform x:Name="PowerNoticeScale" ScaleX="0.6" ScaleY="0.6"/></StackPanel.RenderTransform>
+                            <Grid Width="26" Height="26" VerticalAlignment="Center">
+                                <Ellipse x:Name="NoticeTrack" Width="21" Height="21" Stroke="#40FFFFFF"
+                                         StrokeThickness="3" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <Ellipse x:Name="NoticeFullRing" Width="21" Height="21" StrokeThickness="3"
+                                         HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                                <Path x:Name="NoticeArc" StrokeThickness="3"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                <Grid x:Name="NoticeChargeGroup" Visibility="Collapsed">
+                                    <Path x:Name="NoticeChargeArc" StrokeThickness="4"
+                                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    <Canvas x:Name="NoticeDots">
+                                        <Ellipse Width="3.6" Height="3.6" Canvas.Left="18.1" Canvas.Top="2.5"/>
+                                        <Ellipse Width="3.6" Height="3.6" Canvas.Left="21.3" Canvas.Top="6.8"/>
+                                        <Ellipse Width="3.6" Height="3.6" Canvas.Left="22.3" Canvas.Top="11.2"/>
+                                        <Ellipse Width="3.6" Height="3.6" Canvas.Left="21.3" Canvas.Top="15.7"/>
+                                        <Ellipse Width="3.6" Height="3.6" Canvas.Left="18.1" Canvas.Top="20"/>
+                                    </Canvas>
+                                    <Path Fill="#FACC15" Data="M15.3,3.6 L7.5,14.6 L12,14.6 L10.1,22.4 L18.5,11 L13.7,11 Z"/>
+                                </Grid>
+                            </Grid>
+                            <TextBlock x:Name="PowerNoticeText" Text="" Foreground="White" FontSize="13"
+                                       FontWeight="SemiBold" Margin="7,0,0,0" VerticalAlignment="Center"
+                                       Typography.NumeralAlignment="Tabular"/>
+                        </StackPanel>
                         <TextBlock x:Name="MusicNoteText" Grid.Column="3" Text="♪" FontSize="17"
                                    Foreground="#4ADE80" FontWeight="Bold" Margin="8,0,3,0"
                                    HorizontalAlignment="Right" VerticalAlignment="Center"

@@ -1307,6 +1307,8 @@ public partial class MainWindow : Window
         {
             // 先淡出音符、齿轮等动画末段再淡入，避免过渡中在右上角重叠
             FadeTo(MusicNoteText, false);
+            PowerNoticePanel.Visibility = Visibility.Collapsed;
+            _powerNoticeUntil = DateTime.MinValue;
             UpdateDateBattery();
             UpdateTopInfoVisibility(fadeIn: true);
             SettingsButton.Opacity = 0;
@@ -1380,13 +1382,19 @@ public partial class MainWindow : Window
         TopInfoPanel.Opacity = 0;
         TopInfoPanel.Visibility = Visibility.Collapsed;
         // 防重叠优先级：歌词 > 天气文字；歌词出现时天气文字淡出只留图标，不互相遮挡
-        var wantLyric = _displayMode == 0 && _settings.Settings.LyricOnIsland &&
+        // 82：优先级 预警 > 插电/断电通知 > 歌词
+        var wantNotice = _displayMode == 0 && DateTime.Now < _powerNoticeUntil &&
+                         ActiveWarning is null;
+        if (!wantNotice && PowerNoticePanel.Visibility == Visibility.Visible &&
+            (DateTime.Now >= _powerNoticeUntil || ActiveWarning is not null))
+            PowerNoticePanel.Visibility = Visibility.Collapsed;
+        var wantLyric = !wantNotice && _displayMode == 0 && _settings.Settings.LyricOnIsland &&
                         (!_settings.Settings.WarningTopPriority || ActiveWarning is null) &&
                         _media is { IsPlaying: true } && !string.IsNullOrEmpty(_currentLyric);
         var lyricChanged = wantLyric != _lyricMode;
         _lyricMode = wantLyric;
 
-        FadeTo(WeatherCapsuleText, !wantLyric && _displayMode != 1);
+        FadeTo(WeatherCapsuleText, !wantLyric && !wantNotice && _displayMode != 1);
         WeatherIconHost.Visibility = Visibility.Visible; // 29：最小胶囊也带天气图标
         CapsuleLyricCanvas.Visibility = wantLyric ? Visibility.Visible : Visibility.Collapsed;
         if (wantLyric) CapsuleLyricCanvas.Opacity = 1;
@@ -1415,10 +1423,12 @@ public partial class MainWindow : Window
         {
             var content = 36 /*左右内边距*/
                 + 22
-                + (wantLyric ? 0 : 6 + MeasureTextWidth(WeatherCapsuleText.Text, 13, true))
+                + (wantLyric || wantNotice ? 0 : 6 + MeasureTextWidth(WeatherCapsuleText.Text, 13, true))
                 + ClockText.Margin.Left + MeasureTextWidth(ClockText.Text, 15, true)
                 + ClockText.Margin.Right
-                + (wantLyric
+                + (wantNotice
+                    ? 26 + 7 + MeasureTextWidth(PowerNoticeText.Text, 13, true)
+                    : wantLyric
                     ? Math.Clamp(MeasureTextWidth(_currentLyric ?? "", 13), 60, 300)
                     : 0)
                 + (_media is { IsPlaying: true }
@@ -2356,6 +2366,9 @@ public partial class MainWindow : Window
     private int _batteryPercent = -1;
     private bool _batteryCharging;
     private bool _hasBattery;
+    private bool _batteryInitialized;
+    private DateTime _powerNoticeUntil = DateTime.MinValue;
+    private DispatcherTimer? _powerNoticeTimer;
 
     private void UpdateTopInfoVisibility(bool fadeIn = false)
     {
@@ -2384,6 +2397,11 @@ public partial class MainWindow : Window
             LunarDateText.Text = lunar.Length > 0 ? $"农历{lunar}" : "";
         }
         var (hasBattery, percent, charging) = CalendarService.Battery();
+        // 82：插电/断电瞬间推小岛通知（首次读取不推；展开时电量圆环已实时切换，不重复推）
+        if (_batteryInitialized && hasBattery && charging != _batteryCharging &&
+            !_expanded && _displayMode == 0 && !_islandHidden)
+            ShowPowerNotice(charging, percent);
+        if (hasBattery) _batteryInitialized = true;
         if (hasBattery != _hasBattery || percent != _batteryPercent ||
             charging != _batteryCharging)
         {
@@ -2393,6 +2411,64 @@ public partial class MainWindow : Window
             UpdateBatteryRing();
             if (_expanded) UpdateTopInfoVisibility();
         }
+    }
+
+    private void ShowPowerNotice(bool charging, int percent)
+    {
+        PowerNoticeText.Text = charging ? $"充电中 {percent}%" : $"已断电 {percent}%";
+        var color = charging ? Color.FromRgb(0x4A, 0xDE, 0x80)
+            : percent is >= 0 and <= 20 ? Color.FromRgb(0xF8, 0x71, 0x71)
+            : EnsureAccentContrast(_albumAccent);
+        var brush = new SolidColorBrush(color);
+        NoticeArc.Stroke = brush;
+        NoticeFullRing.Stroke = brush;
+        NoticeChargeArc.Stroke = brush;
+        foreach (var dot in NoticeDots.Children.OfType<Ellipse>()) dot.Fill = brush;
+        NoticeChargeGroup.Visibility = charging ? Visibility.Visible : Visibility.Collapsed;
+        NoticeTrack.Visibility = charging ? Visibility.Collapsed : Visibility.Visible;
+        NoticeFullRing.Visibility = !charging && percent >= 100
+            ? Visibility.Visible : Visibility.Collapsed;
+        NoticeArc.Visibility = !charging && percent is > 0 and < 100
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (charging)
+        {
+            var a0 = 50 * Math.PI / 180; var a1 = 130 * Math.PI / 180;
+            var fig = new PathFigure { StartPoint = new Point(
+                13 + 10.5 * Math.Sin(a0), 13 - 10.5 * Math.Cos(a0)) };
+            fig.Segments.Add(new ArcSegment(new Point(
+                13 + 10.5 * Math.Sin(a1), 13 - 10.5 * Math.Cos(a1)),
+                new Size(10.5, 10.5), 0, true, SweepDirection.Counterclockwise, true));
+            NoticeChargeArc.Data = new PathGeometry(new[] { fig });
+        }
+        else if (percent is > 0 and < 100)
+        {
+            var angle = percent / 100.0 * Math.PI * 2;
+            var fig = new PathFigure { StartPoint = new Point(13, 2.5) };
+            fig.Segments.Add(new ArcSegment(new Point(
+                13 + 10.5 * Math.Sin(angle), 13 - 10.5 * Math.Cos(angle)),
+                new Size(10.5, 10.5), 0, angle > Math.PI, SweepDirection.Clockwise, true));
+            NoticeArc.Data = new PathGeometry(new[] { fig });
+        }
+        _powerNoticeUntil = DateTime.Now.AddSeconds(3.5);
+        PowerNoticePanel.Visibility = Visibility.Visible;
+        // 弹簧弹出：缩放过冲回稳 + 淡入；胶囊宽度由 UpdateCapsuleLayout 弹簧撑开
+        var pop = new DoubleAnimation(0.6, 1, TimeSpan.FromMilliseconds(420))
+        { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.6 } };
+        PowerNoticeScale.BeginAnimation(ScaleTransform.ScaleXProperty, pop);
+        PowerNoticeScale.BeginAnimation(ScaleTransform.ScaleYProperty, pop);
+        PowerNoticePanel.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+        UpdateCapsuleLayout(animate: true);
+        _powerNoticeTimer?.Stop();
+        _powerNoticeTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.5) };
+        _powerNoticeTimer.Tick += (_, _) =>
+        {
+            _powerNoticeTimer?.Stop();
+            _powerNoticeUntil = DateTime.MinValue;
+            FadeTo(PowerNoticePanel, false);
+            UpdateCapsuleLayout(animate: true); // 歌词按优先级回来
+        };
+        _powerNoticeTimer.Start();
     }
 
     private void UpdateBatteryRing(Color? accentOverride = null)
