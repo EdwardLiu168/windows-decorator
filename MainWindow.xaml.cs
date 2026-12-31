@@ -245,7 +245,9 @@ public partial class MainWindow : Window
         HotkeyFullscreenCheck.IsChecked = s.HotkeyOverridesFullscreen;
         WarningPriorityCheck.IsChecked = s.WarningTopPriority;
         MusicLockCheck.IsChecked = s.MusicSelectorLock;
-        ManualCityBox.Text = s.ManualCity;
+        DragPositionCheck.IsChecked = s.DragPositionEnabled;
+        HotkeyText.Text = $"呼出快捷键：{s.HotkeyText}";
+        BuildCityChips();
         LyricText.FontSize = s.LyricFontSize;
         CapsuleLyricText.FontSize = Math.Max(11, s.LyricFontSize - 1);
         ApplyIslandColor(s.IslandColor, s.IslandOpacity);
@@ -706,6 +708,7 @@ public partial class MainWindow : Window
             else
             {
                 WeatherIconHost.Content = WeatherIcons.Create(_weather.Icon, 22);
+                AnimateCapsuleWeatherIcon(_weather.Icon);
                 WeatherCapsuleText.Text = $"{_weather.TempC:0}°C {_weather.Description}";
                 WeatherCapsuleText.Foreground = Brush("White");
             }
@@ -733,6 +736,8 @@ public partial class MainWindow : Window
                 : $"⚠ {w.Warning}（本地提醒，非气象台官方预警）"
             : "";
         WeatherAdviceText.Text = w.LifeAdvice;
+        CityCurrentText.Text = string.IsNullOrWhiteSpace(_settings.Settings.ManualCity)
+            ? $"当前城市：{w.City}（自动定位）" : $"当前城市：{w.City}（手动）";
 
         // 逐小时卡片 + 温度曲线
         HourlyPanel.Children.Clear();
@@ -896,6 +901,35 @@ public partial class MainWindow : Window
     }
 
     /// <summary>天气大图标动画：晴天慢转、雨雪上下浮动、云左右飘（GPU 合成，不占布局）。</summary>
+    private string _capsuleIconAnim = "";
+    private void AnimateCapsuleWeatherIcon(string icon)
+    {
+        if (_capsuleIconAnim == icon) return;
+        _capsuleIconAnim = icon;
+        WeatherIconHost.RenderTransformOrigin = new Point(0.5, 0.5);
+        if (icon == "sunny")
+        {
+            var rotate = new RotateTransform();
+            WeatherIconHost.RenderTransform = rotate;
+            rotate.BeginAnimation(RotateTransform.AngleProperty,
+                new DoubleAnimation(0, 360, TimeSpan.FromSeconds(18))
+                { RepeatBehavior = RepeatBehavior.Forever });
+        }
+        else
+        {
+            var move = new TranslateTransform();
+            WeatherIconHost.RenderTransform = move;
+            var vertical = icon is "rain" or "drizzle" or "snow" or "thunder";
+            var anim = new DoubleAnimation(-1.6, 1.6, TimeSpan.FromMilliseconds(1300))
+            {
+                AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever,
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            };
+            move.BeginAnimation(
+                vertical ? TranslateTransform.YProperty : TranslateTransform.XProperty, anim);
+        }
+    }
+
     private void AnimateWeatherIcon(string icon)
     {
         WeatherBigIcon.BeginAnimation(OpacityProperty, null);
@@ -992,15 +1026,26 @@ public partial class MainWindow : Window
         TopProcessesPanel.Children.Clear();
         foreach (var p in _processService.TopProcesses(_sortByCpu))
         {
-            var grid = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+            var own = p.Name.Contains("WindowsDecorator");
+            var grid = new Grid { Margin = new Thickness(10, 6, 10, 6) };
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(76) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
-            grid.Children.Add(Cell(p.Name, "White", 13, 0));
-            grid.Children.Add(Cell($"CPU {p.CpuPercent:0.0}%", "#7DD3FC", 12, 1));
-            grid.Children.Add(Cell(p.MemoryMb >= 1024
-                ? $"{p.MemoryMb / 1024:0.00} GB" : $"{p.MemoryMb:0} MB", "#99FFFFFF", 12, 2));
-            TopProcessesPanel.Children.Add(grid);
+            grid.Children.Add(Cell((own ? "● " : "") + p.Name, own ? "#BFE3FF" : "White", 13, 0));
+            var cpuCell = Cell($"CPU {p.CpuPercent:0.0}%", "#7DD3FC", 12, 1);
+            cpuCell.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
+            grid.Children.Add(cpuCell);
+            var memCell = Cell(p.MemoryMb >= 1024
+                ? $"{p.MemoryMb / 1024:0.00} GB" : $"{p.MemoryMb:0} MB", "#99FFFFFF", 12, 2);
+            memCell.Typography.NumeralAlignment = FontNumeralAlignment.Tabular;
+            grid.Children.Add(memCell);
+            TopProcessesPanel.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Background = own ? Brush("#1F38BDF8") : Brush("#0DFFFFFF"),
+                BorderBrush = Brush("#1AFFFFFF"), BorderThickness = new Thickness(0, 0, 0, 1),
+                Margin = new Thickness(0, 2, 0, 2), Child = grid,
+            });
         }
     }
 
@@ -1169,6 +1214,7 @@ public partial class MainWindow : Window
                 _settings.Save();
                 // 立刻恢复胶囊天气显示，歌词随后按优先级回来
                 WeatherIconHost.Content = WeatherIcons.Create(_weather.Icon, 22);
+                AnimateCapsuleWeatherIcon(_weather.Icon);
                 WeatherCapsuleText.Text = $"{_weather.TempC:0}°C {_weather.Description}";
                 WeatherCapsuleText.Foreground = Brush("White");
                 ShowPage("weather");
@@ -1515,11 +1561,12 @@ public partial class MainWindow : Window
         var force = stiffness * (1 - _springX) - damping * _springV;
         _springV += force * dt;
         _springX += _springV * dt;
-        var p = _springX;
+        // 46/48：高弹性过冲夹紧，尺寸永不为负/消失；超时强制收尾
+        var p = Math.Clamp(_springX, -0.06, 1.10);
         var t = Math.Clamp(p, 0, 1);
 
-        Capsule.Width = Lerp(_fromW, _toW, p);
-        Capsule.Height = Lerp(_fromH, _toH, p);
+        Capsule.Width = Math.Max(60, Lerp(_fromW, _toW, p));
+        Capsule.Height = Math.Max(28, Lerp(_fromH, _toH, p));
         Capsule.CornerRadius = new CornerRadius(Math.Max(0, Lerp(_fromR, _toR, p)));
         Capsule.Margin = new Thickness(0, Lerp(_fromTop, _toTop, p), 0, 0);
         Capsule.Opacity = Math.Clamp(Lerp(_fromOpacity, _toOpacity, t), 0, 1);
@@ -1533,7 +1580,8 @@ public partial class MainWindow : Window
         ExpandedScale.ScaleX = scale;
         ExpandedScale.ScaleY = scale;
 
-        if (Math.Abs(1 - _springX) < 0.001 && Math.Abs(_springV) < 0.01)
+        if ((Math.Abs(1 - _springX) < 0.002 && Math.Abs(_springV) < 0.03) ||
+            _animClock.ElapsedMilliseconds > 1400)
         {
             CompositionTarget.Rendering -= OnRenderingFrame;
             _animating = false;
@@ -1542,6 +1590,14 @@ public partial class MainWindow : Window
             Capsule.CornerRadius = new CornerRadius(_toR);
             Capsule.Margin = new Thickness(0, _toTop, 0, 0);
             Capsule.Opacity = _toOpacity;
+            // 48：收起落点必须可见（隐藏/全屏除外），防弹簧末态透明卡死
+            if (!_expanded && !_islandHidden && _displayMode != 2)
+            {
+                Capsule.Opacity = 1;
+                Capsule.Visibility = Visibility.Visible;
+                Capsule.IsHitTestVisible = true;
+            }
+            PositionIsland();
             UpdateCapsuleClip();
             UpdateWindowRegion();
             if (!_expanded)
@@ -1816,10 +1872,56 @@ public partial class MainWindow : Window
     private Point _capsuleDownPoint;
     private bool _suppressCapsuleToggle;
 
+    private bool _draggingIsland;
+    private double _dragStartScreenX;
+    private double _dragStartOffset;
+
     private void Capsule_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
         _capsuleDownPoint = e.GetPosition(Capsule);
         _suppressCapsuleToggle = false;
+        // 50/54：拖动改横向位置（开关可关）；只在收起胶囊上拖，避免和岛内操作打架
+        if (_settings.Settings.DragPositionEnabled && !_expanded &&
+            _displayMode != 2)
+        {
+            _draggingIsland = false;
+            _dragStartScreenX = PointToScreen(e.GetPosition(this)).X;
+            _dragStartOffset = _settings.Settings.IslandOffsetX;
+            Capsule.MouseMove += Capsule_DragMove;
+            Capsule.MouseLeftButtonUp += Capsule_DragEnd;
+        }
+    }
+
+    private void Capsule_DragMove(object sender, MouseEventArgs e)
+    {
+        if (e.LeftButton != MouseButtonState.Pressed) return;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var dx = (PointToScreen(e.GetPosition(this)).X - _dragStartScreenX) /
+                 dpi.DpiScaleX;
+        if (!_draggingIsland && Math.Abs(dx) < 6) return;
+        if (!_draggingIsland)
+        {
+            _draggingIsland = true;
+            Capsule.CaptureMouse(); // 捕获后不丢拖、不闪烁
+        }
+        _suppressCapsuleToggle = true;
+        // 只改窗口 Left，不触发布局重算，逐帧跟随
+        _settings.Settings.IslandOffsetX =
+            Math.Clamp(_dragStartOffset + dx, -300, 300);
+        PositionIsland();
+    }
+
+    private void Capsule_DragEnd(object sender, MouseButtonEventArgs e)
+    {
+        Capsule.MouseMove -= Capsule_DragMove;
+        Capsule.MouseLeftButtonUp -= Capsule_DragEnd;
+        if (_draggingIsland)
+        {
+            Capsule.ReleaseMouseCapture();
+            _draggingIsland = false;
+            OffsetSlider.Value = _settings.Settings.IslandOffsetX;
+            _settings.Save();
+        }
     }
 
     // ---------- 四角透明：圆角 Clip 随动画同步 ----------
@@ -1918,10 +2020,23 @@ public partial class MainWindow : Window
     private System.Windows.Forms.NotifyIcon? _trayIcon;
     private DispatcherTimer? _hoverTimer;
 
+    private void SortButton_Click(object sender, RoutedEventArgs e)
+    {
+        SortPopup.IsOpen = true;
+        // 47：弹层弹簧弹出（过冲回稳），与岛弹性一致
+        SortPopupScale.BeginAnimation(ScaleTransform.ScaleXProperty,
+            new DoubleAnimation(0.7, 1, TimeSpan.FromMilliseconds(320))
+            { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.55 } });
+        SortPopupScale.BeginAnimation(ScaleTransform.ScaleYProperty,
+            new DoubleAnimation(0.7, 1, TimeSpan.FromMilliseconds(320))
+            { EasingFunction = new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.55 } });
+        SortPopupCard.BeginAnimation(OpacityProperty,
+            new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)));
+    }
     private void SortCpu_Click(object sender, RoutedEventArgs e)
-    { _sortByCpu = true; RefreshResourcePage(); }
+    { _sortByCpu = true; SortPopup.IsOpen = false; RefreshResourcePage(); }
     private void SortMem_Click(object sender, RoutedEventArgs e)
-    { _sortByCpu = false; RefreshResourcePage(); }
+    { _sortByCpu = false; SortPopup.IsOpen = false; RefreshResourcePage(); }
 
     private void PositionIsland()
     {
@@ -1936,7 +2051,7 @@ public partial class MainWindow : Window
     private void ApplyIslandTransform()
     {
         // 31/44：整体等比缩放（含字体图标）；胶囊自适应宽度在缩放前计算
-        var scale = Math.Clamp(_settings.Settings.IslandScale, 0.8, 1.3);
+        var scale = Math.Clamp(_settings.Settings.IslandScale, 0.85, 1.12);
         Capsule.LayoutTransform = new ScaleTransform(scale, scale);
         PositionIsland();
     }
@@ -2032,8 +2147,10 @@ public partial class MainWindow : Window
         try
         {
             var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
-            // Ctrl+Shift+Space
-            RegisterHotKey(hwnd, 0xD001, 0x0002 | 0x0004, 0x20);
+            if (!RegisterHotKey(hwnd, 0xD001, _settings.Settings.HotkeyModifiers,
+                    _settings.Settings.HotkeyVk))
+                HotkeyConflictText.Text =
+                    $"快捷键 {_settings.Settings.HotkeyText} 注册失败，可能与其他应用冲突，请在设置里重新录制。";
             var source = System.Windows.Interop.HwndSource.FromHwnd(hwnd);
             source?.AddHook((IntPtr h, int msg, IntPtr w, IntPtr l, ref bool handled) =>
             {
@@ -2099,7 +2216,7 @@ public partial class MainWindow : Window
         if (text.Text == value && _marqueeKeys.TryGetValue(text, out var old) &&
             old == key) return;
         _marqueeKeys[text] = key;
-        text.Text = value;
+        text.Text = loop ? value + "    " + value : value; // 56 双份无缝循环
         text.BeginAnimation(Canvas.LeftProperty, null);
         Canvas.SetLeft(text, 0);
         var available = canvas.ActualWidth > 10 ? canvas.ActualWidth
@@ -2107,7 +2224,9 @@ public partial class MainWindow : Window
         var width = MeasureTextWidth(value, text.FontSize,
             text.FontWeight == FontWeights.SemiBold);
         var overflow = width - available + 6;
-        if (overflow <= 4) return;
+        if (overflow <= 4) { text.Text = value; return; }
+        if (loop) overflow = width + MeasureTextWidth("    ", text.FontSize,
+            text.FontWeight == FontWeights.SemiBold);
         var total = Math.Max(1.2, durationSeconds);
         var frames = new DoubleAnimationUsingKeyFrames
         {
@@ -2119,9 +2238,10 @@ public partial class MainWindow : Window
         frames.KeyFrames.Add(new LinearDoubleKeyFrame(0,
             KeyTime.FromPercent(loop ? 0.12 : 0.08)));
         frames.KeyFrames.Add(new LinearDoubleKeyFrame(-overflow,
-            KeyTime.FromPercent(loop ? 0.78 : 0.92)));
-        frames.KeyFrames.Add(new LinearDoubleKeyFrame(loop ? 0 : -overflow,
-            KeyTime.FromPercent(1)));
+            KeyTime.FromPercent(loop ? 1 : 0.92)));
+        if (!loop)
+            frames.KeyFrames.Add(new LinearDoubleKeyFrame(-overflow,
+                KeyTime.FromPercent(1)));
         text.BeginAnimation(Canvas.LeftProperty, frames);
     }
 
@@ -2134,6 +2254,7 @@ public partial class MainWindow : Window
         s.HotkeyOverridesFullscreen = HotkeyFullscreenCheck.IsChecked == true;
         s.WarningTopPriority = WarningPriorityCheck.IsChecked == true;
         s.MusicSelectorLock = MusicLockCheck.IsChecked == true;
+        s.DragPositionEnabled = DragPositionCheck.IsChecked == true;
         _mediaService.SelectorLocked = s.MusicSelectorLock;
         _settings.Save();
         ApplyAccent();
@@ -2187,12 +2308,153 @@ public partial class MainWindow : Window
         _settings.Save();
     }
 
-    private async void ApplyCity_Click(object sender, RoutedEventArgs e)
+    // ---------- 51 天气城市搜索（天气页内） ----------
+    private CancellationTokenSource? _citySearchCts;
+    private static readonly string[] CommonCities =
+        { "北京", "上海", "广州", "深圳", "武汉", "成都", "杭州", "西安", "南京", "重庆" };
+
+    private void BuildCityChips()
     {
-        _settings.Settings.ManualCity = ManualCityBox.Text.Trim();
-        _weatherService.ManualCity = _settings.Settings.ManualCity;
+        CityChipsPanel.Children.Clear();
+        foreach (var city in _settings.Settings.RecentCities
+                     .Concat(CommonCities).Distinct().Take(10))
+        {
+            var name = city;
+            var chip = new Button
+            {
+                Content = name, Padding = new Thickness(10, 4, 10, 4),
+                Margin = new Thickness(0, 0, 6, 6), Background = Brush("#2EFFFFFF"),
+                Foreground = Brush("White"), BorderThickness = new Thickness(0),
+                Cursor = Cursors.Hand,
+            };
+            chip.Click += async (_, _) => await SelectCityAsync(name);
+            CityChipsPanel.Children.Add(chip);
+        }
+    }
+
+    private async Task SelectCityAsync(string city)
+    {
+        _settings.Settings.ManualCity = city;
+        _weatherService.ManualCity = city;
+        var recent = _settings.Settings.RecentCities;
+        recent.Remove(city); recent.Insert(0, city);
+        while (recent.Count > 5) recent.RemoveAt(recent.Count - 1);
+        _settings.Save();
+        BuildCityChips();
+        CityResultsPanel.Children.Clear();
+        await RefreshSlowAsync();
+    }
+
+    private async void CityAuto_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.Settings.ManualCity = "";
+        _weatherService.ManualCity = "";
         _settings.Save();
         await RefreshSlowAsync();
+    }
+
+    private async void CitySearch_TextChanged(object sender, TextChangedEventArgs e)
+    {
+        var query = CitySearchBox.Text.Trim();
+        _citySearchCts?.Cancel();
+        if (query.Length == 0) { CityResultsPanel.Children.Clear(); return; }
+        var cts = _citySearchCts = new CancellationTokenSource();
+        try
+        {
+            await Task.Delay(350, cts.Token);
+            using var http = new System.Net.Http.HttpClient
+            { Timeout = TimeSpan.FromSeconds(8) };
+            var json = await http.GetStringAsync(
+                "https://geocoding-api.open-meteo.com/v1/search?count=8&language=zh&name=" +
+                Uri.EscapeDataString(query), cts.Token);
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            CityResultsPanel.Children.Clear();
+            if (!doc.RootElement.TryGetProperty("results", out var results) ||
+                results.GetArrayLength() == 0)
+            {
+                CityResultsPanel.Children.Add(new TextBlock
+                {
+                    Text = "没找到这个城市，换个关键词试试",
+                    Foreground = Brush("#99FFFFFF"), FontSize = 12,
+                });
+                return;
+            }
+            foreach (var r in results.EnumerateArray())
+            {
+                var name = r.GetProperty("name").GetString() ?? "";
+                var admin = r.TryGetProperty("admin1", out var a)
+                    ? a.GetString() : "";
+                var label = string.IsNullOrEmpty(admin) || admin == name
+                    ? name : $"{name} · {admin}";
+                var btn = new Button
+                {
+                    Content = label, Padding = new Thickness(10, 7, 10, 7),
+                    Background = Brush("#1AFFFFFF"), Foreground = Brush("White"),
+                    BorderThickness = new Thickness(0), Cursor = Cursors.Hand,
+                    HorizontalContentAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(0, 0, 0, 4),
+                };
+                btn.Click += async (_, _) => await SelectCityAsync(name);
+                CityResultsPanel.Children.Add(btn);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch { }
+    }
+
+    // ---------- 55 自定义快捷键录制 + 冲突提示 ----------
+    private bool _recordingHotkey;
+    private void HotkeyRecord_Click(object sender, RoutedEventArgs e)
+    {
+        _recordingHotkey = true;
+        HotkeyRecordButton.Content = "按下组合键…";
+        HotkeyConflictText.Text = "";
+        Focus();
+        Keyboard.Focus(this);
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        if (_recordingHotkey)
+        {
+            e.Handled = true;
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or
+                Key.RightShift or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin)
+                return; // 等主键
+            _recordingHotkey = false;
+            HotkeyRecordButton.Content = "录制";
+            uint mods = 0;
+            var parts = new List<string>();
+            if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) { mods |= 0x0002; parts.Add("Ctrl"); }
+            if ((Keyboard.Modifiers & ModifierKeys.Shift) != 0) { mods |= 0x0004; parts.Add("Shift"); }
+            if ((Keyboard.Modifiers & ModifierKeys.Alt) != 0) { mods |= 0x0001; parts.Add("Alt"); }
+            if ((Keyboard.Modifiers & ModifierKeys.Windows) != 0) { mods |= 0x0008; parts.Add("Win"); }
+            if (mods == 0)
+            {
+                HotkeyConflictText.Text = "至少带一个修饰键（Ctrl/Shift/Alt/Win），已取消录制。";
+                return;
+            }
+            parts.Add(key == Key.Space ? "空格" : key.ToString());
+            var vk = (uint)KeyInterop.VirtualKeyFromKey(key);
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+            UnregisterHotKey(hwnd, 0xD001);
+            if (!RegisterHotKey(hwnd, 0xD001, mods, vk))
+            {
+                HotkeyConflictText.Text =
+                    $"快捷键 {string.Join("+", parts)} 与其他应用/系统冲突，注册失败，已恢复原快捷键。";
+                RegisterHotKey(hwnd, 0xD001, _settings.Settings.HotkeyModifiers,
+                    _settings.Settings.HotkeyVk);
+                return;
+            }
+            _settings.Settings.HotkeyModifiers = mods;
+            _settings.Settings.HotkeyVk = vk;
+            _settings.Settings.HotkeyText = string.Join("+", parts);
+            _settings.Save();
+            HotkeyText.Text = $"呼出快捷键：{_settings.Settings.HotkeyText}";
+            return;
+        }
+        base.OnPreviewKeyDown(e);
     }
 
     private void FirstRunDone_Click(object sender, RoutedEventArgs e)

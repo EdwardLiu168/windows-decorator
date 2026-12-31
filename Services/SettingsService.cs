@@ -29,6 +29,11 @@ public sealed class AppSettings
     public string DismissedWarning { get; set; } = "";          // 39 持久化关闭的预警
     public string DismissedWarningDate { get; set; } = "";
     public List<string> LikedSongs { get; set; } = new();
+    public bool DragPositionEnabled { get; set; } = true; // 54 拖动改位置开关
+    public uint HotkeyModifiers { get; set; } = 0x0002 | 0x0004; // 55 Ctrl+Shift
+    public uint HotkeyVk { get; set; } = 0x20; // Space
+    public string HotkeyText { get; set; } = "Ctrl+Shift+空格";
+    public List<string> RecentCities { get; set; } = new(); // 51
 }
 
 public sealed class SettingsService
@@ -50,6 +55,7 @@ public sealed class SettingsService
                 Settings = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath))
                            ?? new AppSettings();
                 Settings.LikedSongs ??= new();
+                Settings.RecentCities ??= new();
         }
         catch { Settings = new AppSettings(); }
     }

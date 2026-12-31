@@ -153,9 +153,6 @@
                                                 <CubicEase EasingMode="EaseOut"/>
                                             </ThicknessAnimation.EasingFunction>
                                         </ThicknessAnimation>
-                                        <ColorAnimation Storyboard.TargetName="Track"
-                                            Storyboard.TargetProperty="(Border.Background).(SolidColorBrush.Color)"
-                                            To="#4ADE80" Duration="0:0:0.22"/>
                                     </Storyboard></BeginStoryboard>
                                 </Trigger.EnterActions>
                                 <Trigger.ExitActions>
@@ -167,12 +164,10 @@
                                                 <CubicEase EasingMode="EaseOut"/>
                                             </ThicknessAnimation.EasingFunction>
                                         </ThicknessAnimation>
-                                        <ColorAnimation Storyboard.TargetName="Track"
-                                            Storyboard.TargetProperty="(Border.Background).(SolidColorBrush.Color)"
-                                            To="#33FFFFFF" Duration="0:0:0.22"/>
                                     </Storyboard></BeginStoryboard>
                                 </Trigger.ExitActions>
-                                <Setter TargetName="Track" Property="BorderBrush" Value="#4ADE80"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentBrush}"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -428,6 +423,22 @@
                                                Foreground="#FDE68A" FontSize="12"
                                                TextWrapping="Wrap"/>
                                 </Border>
+                                <Border Background="#1AFFFFFF" CornerRadius="14" Padding="12,9" Margin="0,12,0,0">
+                                    <StackPanel>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="CityCurrentText" Text="当前城市" Foreground="White" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                            <Button Grid.Column="1" Content="自动定位" Padding="10,4" Background="#2EFFFFFF"
+                                                    Foreground="White" BorderThickness="0" Cursor="Hand" Click="CityAuto_Click"/>
+                                        </Grid>
+                                        <TextBox x:Name="CitySearchBox" Height="34" Margin="0,8,0,0" Padding="10,6"
+                                                 Background="#2EFFFFFF" Foreground="White" BorderThickness="0"
+                                                 TextChanged="CitySearch_TextChanged"/>
+                                        <TextBlock Text="搜索城市（自动定位不准时手动选）" Style="{StaticResource Label}" Margin="0,4,0,0"/>
+                                        <StackPanel x:Name="CityResultsPanel" Margin="0,6,0,0"/>
+                                        <WrapPanel x:Name="CityChipsPanel" Margin="0,6,0,0"/>
+                                    </StackPanel>
+                                </Border>
                                 <TextBlock Text="逐小时（可左右拖动）" Style="{StaticResource Label}" Margin="0,16,0,8"/>
                                 <ScrollViewer x:Name="HourlyScroll"
                                               HorizontalScrollBarVisibility="Hidden"
@@ -459,14 +470,27 @@
                             <StackPanel x:Name="UsageBarsPanel" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,14,0,0"/>
                             <Grid Margin="0,16,0,8">
                                 <TextBlock Text="应用占用（CPU / 内存）" Style="{StaticResource Label}"/>
-                                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                                    <Button x:Name="SortCpuButton" Content="按CPU" Padding="10,3"
+                                <Grid HorizontalAlignment="Right">
+                                    <Button x:Name="SortButton" Content="排序 ▾" Padding="12,4"
                                             Background="#2EFFFFFF" Foreground="White" BorderThickness="0"
-                                            Cursor="Hand" Click="SortCpu_Click"/>
-                                    <Button x:Name="SortMemButton" Content="按内存" Padding="10,3" Margin="8,0,0,0"
-                                            Background="#2EFFFFFF" Foreground="White" BorderThickness="0"
-                                            Cursor="Hand" Click="SortMem_Click"/>
-                                </StackPanel>
+                                            Cursor="Hand" Click="SortButton_Click"/>
+                                    <Popup x:Name="SortPopup" PlacementTarget="{Binding ElementName=SortButton}"
+                                           Placement="Bottom" StaysOpen="False" AllowsTransparency="True">
+                                        <Border x:Name="SortPopupCard" Background="#F21E1E26" CornerRadius="14"
+                                                BorderBrush="#44FFFFFF" BorderThickness="1" Padding="6"
+                                                RenderTransformOrigin="0.5,0">
+                                            <Border.RenderTransform><ScaleTransform x:Name="SortPopupScale" ScaleX="0.7" ScaleY="0.7"/></Border.RenderTransform>
+                                            <StackPanel Width="130">
+                                                <Button Content="按 CPU" Padding="10,7" Background="Transparent"
+                                                        Foreground="White" BorderThickness="0" Cursor="Hand"
+                                                        HorizontalContentAlignment="Left" Click="SortCpu_Click"/>
+                                                <Button Content="按内存" Padding="10,7" Background="Transparent"
+                                                        Foreground="White" BorderThickness="0" Cursor="Hand"
+                                                        HorizontalContentAlignment="Left" Click="SortMem_Click"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </Popup>
+                                </Grid>
                             </Grid>
                             <StackPanel x:Name="TopProcessesPanel"/>
                         </StackPanel>
@@ -533,13 +557,16 @@
                                         Margin="0,6,0,0" ValueChanged="OpacitySlider_Changed"
                                        />
 
-                                <TextBlock Text="问候语" Style="{StaticResource Label}" Margin="0,20,0,8"/>
-                                <TextBlock Text="大岛底部问候（留空则按时间/天气自动生成）"
+                                <TextBlock Text="个性签名" Style="{StaticResource Label}" Margin="0,20,0,8"/>
+                                <TextBlock Text="大岛底部个性签名（留空则按时间/天气自动推送问候）"
                                            Foreground="White" FontSize="13"/>
-                                <TextBox x:Name="GreetingBox" Height="32" Margin="0,8,0,0"
-                                         Background="#2EFFFFFF" Foreground="White"
-                                         BorderThickness="0" Padding="10,5"
-                                         LostFocus="GreetingBox_LostFocus"/>
+                                <Border CornerRadius="16" Margin="0,8,0,0" Background="#1AFFFFFF"
+                                        BorderBrush="{DynamicResource AccentBrush}" BorderThickness="1">
+                                    <TextBox x:Name="GreetingBox" Height="36" Padding="14,8"
+                                             Background="Transparent" Foreground="White"
+                                             BorderThickness="0" CaretBrush="White"
+                                             LostFocus="GreetingBox_LostFocus"/>
+                                </Border>
                                 <TextBlock Text="展开与位置" Style="{StaticResource Label}" Margin="0,20,0,8"/>
                                 <CheckBox x:Name="HoverExpandCheck" Content="悬停展开（关=点击展开）"
                                           Foreground="White"
@@ -547,8 +574,11 @@
                                 <TextBlock Text="岛横向位置" Foreground="White" FontSize="13" Margin="0,12,0,0"/>
                                 <Slider x:Name="OffsetSlider" Minimum="-300" Maximum="300" Value="0"
                                         Margin="0,6,0,0" ValueChanged="OffsetSlider_Changed"/>
+                                <CheckBox x:Name="DragPositionCheck" Content="允许拖动岛改变横向位置"
+                                          Foreground="White" Margin="0,12,0,0"
+                                          Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
                                 <TextBlock Text="岛大小缩放" Foreground="White" FontSize="13" Margin="0,12,0,0"/>
-                                <Slider x:Name="ScaleSlider" Minimum="0.8" Maximum="1.3" Value="1"
+                                <Slider x:Name="ScaleSlider" Minimum="0.85" Maximum="1.12" Value="1"
                                         Margin="0,6,0,0" ValueChanged="ScaleSlider_Changed"/>
                                 <TextBlock Text="弹簧弹性" Foreground="White" FontSize="13" Margin="0,12,0,0"/>
                                 <Slider x:Name="ElasticitySlider" Minimum="0" Maximum="1" Value="0.65"
@@ -565,21 +595,6 @@
                                           Foreground="White" Margin="0,14,0,0"
                                           Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
 
-                                <TextBlock Text="天气城市" Style="{StaticResource Label}" Margin="0,20,0,8"/>
-                                <TextBlock Text="手动城市（留空=自动定位；填了完全覆盖自动定位）"
-                                           Foreground="White" FontSize="13"/>
-                                <Grid Margin="0,8,0,0">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="ManualCityBox" Grid.Column="0" Height="32"
-                                             Background="#2EFFFFFF" Foreground="White"
-                                             BorderThickness="0" Padding="10,5"/>
-                                    <Button Grid.Column="1" Content="应用城市" Margin="10,0,0,0"
-                                            Padding="14,5" Background="#3B82F6" Foreground="White"
-                                            BorderThickness="0" Cursor="Hand" Click="ApplyCity_Click"/>
-                                </Grid>
-
                                 <TextBlock Text="逻辑规则（自定义）" Style="{StaticResource Label}" Margin="0,20,0,8"/>
                                 <CheckBox x:Name="HotkeyFullscreenCheck" Content="快捷键呼出可覆盖全屏自动隐藏"
                                           Foreground="White"
@@ -590,8 +605,18 @@
                                 <CheckBox x:Name="MusicLockCheck" Content="手动选的音乐软件锁定不自动切换"
                                           Foreground="White" Margin="0,12,0,0"
                                           Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
-                                <TextBlock Text="快捷键：Ctrl+Shift+空格 呼出/收起；托盘图标可显示/隐藏/设置/退出"
-                                           Style="{StaticResource Label}" TextWrapping="Wrap" Margin="0,12,0,0"/>
+                                <Grid Margin="0,12,0,0">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="HotkeyText" Text="呼出快捷键：Ctrl+Shift+空格" Foreground="White"
+                                               FontSize="13" VerticalAlignment="Center" TextWrapping="Wrap"/>
+                                    <Button x:Name="HotkeyRecordButton" Grid.Column="1" Content="录制" Padding="14,5"
+                                            Background="#2EFFFFFF" Foreground="White" BorderThickness="0"
+                                            Cursor="Hand" Click="HotkeyRecord_Click"/>
+                                </Grid>
+                                <TextBlock x:Name="HotkeyConflictText" Text="" Foreground="#F87171"
+                                           FontSize="12" TextWrapping="Wrap" Margin="0,6,0,0"/>
+                                <TextBlock Text="托盘图标可显示/隐藏/设置/退出"
+                                           Style="{StaticResource Label}" TextWrapping="Wrap" Margin="0,8,0,0"/>
 
                                 <TextBlock Text="通用" Style="{StaticResource Label}" Margin="0,20,0,8"/>
                                 <CheckBox x:Name="AutoStartCheck" Content="开机自动启动"
