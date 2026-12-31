@@ -273,33 +273,34 @@
                                             VerticalAlignment="Center"/>
                             <TextBlock x:Name="WeatherCapsuleText" Text="--°C" Foreground="White"
                                        FontSize="13" FontWeight="SemiBold" Margin="6,0,0,0"
+                                       LineHeight="24" LineStackingStrategy="BlockLineHeight"
                                        VerticalAlignment="Center"/>
                         </StackPanel>
                         <TextBlock x:Name="ClockText" Grid.Column="1" Text="--:--" Foreground="White"
                                    FontSize="15" FontWeight="SemiBold" Margin="14,0"
+                                   LineHeight="24" LineStackingStrategy="BlockLineHeight"
                                    Typography.NumeralAlignment="Tabular"
                                    HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         <Canvas x:Name="CapsuleLyricCanvas" Grid.Column="2" Height="24"
                                 ClipToBounds="True" Visibility="Collapsed"
                                 VerticalAlignment="Center">
                             <TextBlock x:Name="CapsuleLyricText" Text=""
-                                       Foreground="#7DD3FC" FontSize="13"/>
+                                       Foreground="#7DD3FC" FontSize="13"
+                                       LineHeight="24" LineStackingStrategy="BlockLineHeight"/>
                         </Canvas>
                         <!-- 82 插电/断电通知：样本电量图标+百分比，优先级 预警>通知>歌词 -->
                         <StackPanel x:Name="PowerNoticePanel" Grid.Column="2" Orientation="Horizontal"
                                     VerticalAlignment="Center" Visibility="Collapsed" Opacity="0"
                                     RenderTransformOrigin="0.5,0.5">
                             <StackPanel.RenderTransform><ScaleTransform x:Name="PowerNoticeScale" ScaleX="0.6" ScaleY="0.6"/></StackPanel.RenderTransform>
-                            <!-- 87 简化：蓝圈 + 中间蓝色闪电（充电）/ 数字（断电） -->
+                            <!-- 87重做：Edward 图标包电量图标（按百分比红/橙/绿），充电叠闪电 -->
                             <Grid Width="26" Height="26" VerticalAlignment="Center">
-                                <Ellipse x:Name="NoticeCircle" Width="21" Height="21" Stroke="#38BDF8"
-                                         StrokeThickness="3" HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                                <Path x:Name="NoticeBolt" Fill="#38BDF8" Visibility="Collapsed"
+                                <Image x:Name="NoticeBatteryImage" Width="26" Height="26"
+                                       Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                <Ellipse x:Name="NoticeBoltDisc" Width="16" Height="16" Fill="#D91A1A20"
+                                         Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <Path x:Name="NoticeBolt" Fill="#FFD60A" Visibility="Collapsed"
                                       Data="M15.3,3.6 L7.5,14.6 L12,14.6 L10.1,22.4 L18.5,11 L13.7,11 Z"/>
-                                <TextBlock x:Name="NoticePercentText" Text="" Foreground="White"
-                                           FontSize="9" FontWeight="SemiBold"
-                                           Typography.NumeralAlignment="Tabular"
-                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
                             </Grid>
                             <TextBlock x:Name="PowerNoticeText" Text="" Foreground="White" FontSize="13"
                                        FontWeight="SemiBold" Margin="7,0,0,0" VerticalAlignment="Center"
@@ -322,19 +323,15 @@
                                            FontSize="11" Margin="0,2,0,0"
                                            HorizontalAlignment="Right"/>
                             </StackPanel>
-                            <!-- 87 简化：蓝圈 + 中间蓝色闪电（充电）/ 数字（不充电），无绿弧无圆点 -->
+                            <!-- 87重做：Edward 图标包电量图标，40px 完整显示不截断（顶栏展开42高），充电叠闪电盖数字 -->
                             <Grid x:Name="BatteryRing" Width="40" Height="40"
                                   VerticalAlignment="Center">
-                                <Ellipse x:Name="BatteryCircle" Width="34" Height="34" Stroke="#38BDF8"
-                                         StrokeThickness="4.5" HorizontalAlignment="Center"
-                                         VerticalAlignment="Center"/>
-                                <Path x:Name="BatteryBolt" Fill="#38BDF8" Visibility="Collapsed"
+                                <Image x:Name="BatteryImage" Width="40" Height="40"
+                                       Stretch="Uniform" RenderOptions.BitmapScalingMode="HighQuality"/>
+                                <Ellipse x:Name="BatteryBoltDisc" Width="25" Height="25" Fill="#D91A1A20"
+                                         Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                <Path x:Name="BatteryBolt" Fill="#FFD60A" Visibility="Collapsed"
                                       Data="M23.5,5.5 L11.5,22.5 L18.5,22.5 L15.5,34.5 L28.5,17 L21,17 Z"/>
-                                <TextBlock x:Name="BatteryPercentText" Text="" Foreground="White"
-                                           FontSize="11" FontWeight="SemiBold"
-                                           Typography.NumeralAlignment="Tabular"
-                                           HorizontalAlignment="Center"
-                                           VerticalAlignment="Center"/>
                             </Grid>
                         </StackPanel>
                     </Grid>
@@ -699,7 +696,7 @@
                                 <CheckBox x:Name="DateInfoCheck" Content="大岛顶部显示日期/农历/节日"
                                           Foreground="White" Margin="0,12,0,0"
                                           Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
-                                <CheckBox x:Name="BatteryCheck" Content="大岛顶部显示电量圆环"
+                                <CheckBox x:Name="BatteryCheck" Content="大岛顶部显示电量图标"
                                           Foreground="White" Margin="0,12,0,0"
                                           Checked="LogicSetting_Changed" Unchecked="LogicSetting_Changed"/>
                                 <TextBlock Text="岛大小缩放" Foreground="White" FontSize="13" Margin="0,12,0,0"/>

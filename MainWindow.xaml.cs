@@ -1418,6 +1418,7 @@ public partial class MainWindow : Window
             CapsuleLyricCanvas.Visibility = Visibility.Collapsed;
         }
         CapsuleLyricText.Text = wantLyric ? _currentLyric : "";
+        if (wantLyric) AlignCapsuleLyricBaseline(); // 89 基线对齐
         ClockText.Margin = _displayMode == 1
             ? new Thickness(6, 0, 0, 0)
             : new Thickness(wantLyric ? 8 : 14, 0, wantLyric ? 12 : 14, 0);
@@ -2431,10 +2432,10 @@ public partial class MainWindow : Window
     private void ShowPowerNotice(bool charging, int percent)
     {
         PowerNoticeText.Text = charging ? $"正在充电 {percent}" : $"断开电源 {percent}"; // 84 原话文案；85 数字不带百分号
-        // 87 简化：蓝圈 + 蓝色闪电（充电）/ 数字（断电），无绿弧无圆点
+        // 87重做：Edward 图标包图标（数字已在图里），充电叠闪电
+        NoticeBatteryImage.Source = BatteryIcon(percent);
         NoticeBolt.Visibility = charging ? Visibility.Visible : Visibility.Collapsed;
-        NoticePercentText.Visibility = charging ? Visibility.Collapsed : Visibility.Visible;
-        NoticePercentText.Text = $"{percent}";
+        NoticeBoltDisc.Visibility = NoticeBolt.Visibility;
         _powerNoticeUntil = DateTime.Now.AddSeconds(3.5);
         PowerNoticePanel.Visibility = Visibility.Visible;
         // 弹簧弹出：缩放过冲回稳 + 淡入；胶囊宽度由 UpdateCapsuleLayout 弹簧撑开
@@ -2457,16 +2458,40 @@ public partial class MainWindow : Window
         _powerNoticeTimer.Start();
     }
 
+    private int _batteryIconPercent = -1;
+    private BitmapImage? _batteryIconCache;
+
+    private BitmapImage BatteryIcon(int percent)
+    {
+        var clamped = Math.Clamp(percent, 1, 100);
+        if (_batteryIconCache is not null && clamped == _batteryIconPercent)
+            return _batteryIconCache;
+        _batteryIconPercent = clamped;
+        _batteryIconCache = IconFromBase64(BatteryIconAssets.ByPercent[clamped - 1]);
+        return _batteryIconCache;
+    }
+
     private void UpdateBatteryRing(Color? accentOverride = null)
     {
-        if (BatteryCircle is null) return;
-        // 87 简化（Edward）：蓝圈 + 中间蓝色闪电（充电）/ 数字（不充电），
-        // 不要绿弧、不要圆点、不跟强调色。85：数字不带百分号，充电只闪电。
+        if (BatteryImage is null) return;
+        // 87重做（Edward 图标包）：按百分比红/橙/绿图标直接用，数字在图里无百分号；
+        // 85：充电只闪电（深色圆片盖住数字）不显示电量。
+        if (_batteryPercent >= 0) BatteryImage.Source = BatteryIcon(_batteryPercent);
         BatteryBolt.Visibility = _batteryCharging
             ? Visibility.Visible : Visibility.Collapsed;
-        BatteryPercentText.Visibility = _batteryCharging
-            ? Visibility.Collapsed : Visibility.Visible;
-        BatteryPercentText.Text = $"{_batteryPercent}";
+        BatteryBoltDisc.Visibility = BatteryBolt.Visibility;
+    }
+
+    // 89：小岛歌词基线与时间/天气对齐——不同语言/字体基线偏移不同，
+    // 按 BaselineOffset 实测把歌词基线落到时钟基线上，不靠固定偏移猜。
+    private void AlignCapsuleLyricBaseline()
+    {
+        if (CapsuleLyricText is null || ClockText is null) return;
+        CapsuleLyricText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        ClockText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var clockTop = (24 - ClockText.DesiredSize.Height) / 2;
+        var targetBaseline = clockTop + ClockText.BaselineOffset;
+        Canvas.SetTop(CapsuleLyricText, targetBaseline - CapsuleLyricText.BaselineOffset);
     }
 
     private void ApplyAccent()
@@ -2549,6 +2574,7 @@ public partial class MainWindow : Window
         var key = value + "|" + loop + "|" + Math.Round(available / 20);
         if (_marqueeKeys.TryGetValue(text, out var old) && old == key) return;
         _marqueeKeys[text] = key;
+        if (canvas == CapsuleLyricCanvas) AlignCapsuleLyricBaseline();
         text.BeginAnimation(Canvas.LeftProperty, null);
         Canvas.SetLeft(text, 0);
         var width = MeasureTextWidth(value, text.FontSize,
