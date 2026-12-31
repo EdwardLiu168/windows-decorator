@@ -2030,7 +2030,7 @@ impl App {
             ui.label(egui::RichText::new("逐小时（可左右拖动）").size(11.0)
                 .color(Color32::from_rgba_unmultiplied(255, 255, 255, 153)));
             ui.add_space(8.0);
-            egui::ScrollArea::horizontal().id_salt("hourly").show(ui, |ui| {
+            egui::ScrollArea::horizontal().id_salt("hourly").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for h in &w.hourly {
                         ui.vertical(|ui| {
