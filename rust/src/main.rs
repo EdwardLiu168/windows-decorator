@@ -81,6 +81,7 @@ struct App {
     brightness_set_at: Option<Instant>,
     sort_anim_at: Option<Instant>,
     sort_btn_rect: Option<Rect>,
+    sort_pop_rect: Option<Rect>,
     drag_moved: f32,
     prev_left: bool,
     passthrough: bool,
@@ -349,6 +350,7 @@ impl App {
             brightness_set_at: None,
             sort_anim_at: None,
             sort_btn_rect: None,
+            sort_pop_rect: None,
             drag_moved: 0.0,
             prev_left: false,
             passthrough: false,
@@ -1251,8 +1253,11 @@ impl eframe::App for App {
                                     self.set_expanded(true);
                                 }
                             } else if self.sort_open
-                                && !self.sort_btn_rect.map(|r| r.contains(pp)).unwrap_or(false) {
-                                self.sort_open = false; // 点岛内其他地方收回（第 81 条，排序按钮除外）
+                                && !self.sort_btn_rect.map(|r| r.contains(pp)).unwrap_or(false)
+                                && !self.sort_pop_rect.map(|r| r.contains(pp)).unwrap_or(false) {
+                                // 点岛内其他地方收回（81 条）；排序按钮与弹层本身除外——
+                                // 旧版不排除弹层，点击先被这里关掉，选项永远收不到点击
+                                self.sort_open = false;
                             }
                         } else if self.expanded {
                             self.set_expanded(false);
@@ -2254,6 +2259,7 @@ impl App {
             let back = 1.0 + 2.7 * (t - 1.0).powi(3) + 1.7 * (t - 1.0).powi(2);
             let pop_full = Rect::from_min_size(pos2(content.max.x - 152.0, content.min.y + 232.0), vec2(152.0, 84.0));
             let pop = Rect::from_center_size(pop_full.center(), pop_full.size() * back.clamp(0.6, 1.08));
+            self.sort_pop_rect = Some(pop_full); // 排除区用最终尺寸，弹出动画中也能点
             // 不透明覆盖（47/59/68）：岛色实底+阴影，进程列表不许透出来；
             // island_bg 带用户透明度，旧版半透明且画在列表之前被反盖
             p.rect_filled(pop.translate(vec2(0.0, 4.0)), Rounding::same(14),
@@ -2267,7 +2273,7 @@ impl App {
                 Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 70)), egui::StrokeKind::Inside);
             for (i, (label, by_cpu)) in [("按 CPU", true), ("按内存", false)].iter().enumerate() {
                 let r = Rect::from_min_size(
-                    pos2(pop.min.x + 6.0, pop.min.y + 6.0 + i as f32 * 36.0), vec2(140.0, 32.0));
+                    pos2(pop.min.x + 6.0, pop.min.y + 6.0 + i as f32 * 36.0), vec2(pop.width() - 12.0, 32.0));
                 let resp = ui.interact(r, egui::Id::new(("sort-opt", i)), Sense::click());
                 if self.sort_by_cpu == *by_cpu {
                     p.rect_filled(r, Rounding::same((10.0) as u8), with_alpha(accent, 0.35));
