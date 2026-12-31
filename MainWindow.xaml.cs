@@ -2433,9 +2433,9 @@ public partial class MainWindow : Window
     {
         PowerNoticeText.Text = charging ? $"正在充电 {percent}" : $"断开电源 {percent}"; // 84 原话文案；85 数字不带百分号
         // 87重做：Edward 图标包图标（数字已在图里），充电叠闪电
-        NoticeBatteryImage.Source = BatteryIcon(percent);
+        NoticeBatteryImage.Source = charging ? ChargingIcon() : BatteryIcon(percent);
         NoticeBolt.Visibility = charging ? Visibility.Visible : Visibility.Collapsed;
-        NoticeBoltDisc.Visibility = NoticeBolt.Visibility;
+        NoticeBoltDisc.Visibility = Visibility.Collapsed;
         _powerNoticeUntil = DateTime.Now.AddSeconds(3.5);
         PowerNoticePanel.Visibility = Visibility.Visible;
         // 弹簧弹出：缩放过冲回稳 + 淡入；胶囊宽度由 UpdateCapsuleLayout 弹簧撑开
@@ -2471,15 +2471,20 @@ public partial class MainWindow : Window
         return _batteryIconCache;
     }
 
+    private BitmapImage? _chargingIconCache;
+    private BitmapImage ChargingIcon() =>
+        _chargingIconCache ??= IconFromBase64(BatteryIconAssets.Charging);
+
     private void UpdateBatteryRing(Color? accentOverride = null)
     {
         if (BatteryImage is null) return;
         // 87重做（Edward 图标包）：按百分比红/橙/绿图标直接用，数字在图里无百分号；
         // 85：充电只闪电（深色圆片盖住数字）不显示电量。
-        if (_batteryPercent >= 0) BatteryImage.Source = BatteryIcon(_batteryPercent);
+        BatteryImage.Source = _batteryCharging ? ChargingIcon()
+            : _batteryPercent >= 0 ? BatteryIcon(_batteryPercent) : BatteryImage.Source;
         BatteryBolt.Visibility = _batteryCharging
             ? Visibility.Visible : Visibility.Collapsed;
-        BatteryBoltDisc.Visibility = BatteryBolt.Visibility;
+        BatteryBoltDisc.Visibility = Visibility.Collapsed;
     }
 
     // 89：小岛歌词基线与时间/天气对齐——不同语言/字体基线偏移不同，
