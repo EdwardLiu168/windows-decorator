@@ -46,3 +46,13 @@ jobs:
         with:
           files: publish/WindowsDecorator.exe
           generate_release_notes: true
+      - name: Build Rust island
+        working-directory: rust
+        env:
+          QC_METEO_TOKEN: ${{ secrets.QC_METEO_TOKEN }}
+        run: cargo build --release
+      - name: Upload Rust artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WindowsDecorator-rust-win-x64
+          path: rust/target/release/WindowsDecorator.exe
