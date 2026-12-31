@@ -1166,53 +1166,55 @@ impl eframe::App for App {
                 // 45% 岛色 → 底部加深岛色）+ 镜面高光 + 1px 亮边；关=纯色。
                 // 真折射 C# 版已放弃（卡顿/矩形雾），此处恢复 C# 同款渐变质感。
                 if self.s.liquid_glass {
+                    // 对照 C# 逐字重做（ApplyIslandColorValue + HighlightBorder 两层）：
+                    // 旧版把顶部调成不透明浅灰再叠白高光，糊成白片；C# 顶部是
+                    // 半透明白（alpha 0x66）透出桌面，45% 处才落到岛色。
                     let base = self.bg_current;
-                    let op = self.s.island_opacity;
-                    let mixc = |a: Color32, b: Color32, t: f32, alpha: f32| {
-                        Color32::from_rgba_unmultiplied(
-                            (a.r() as f32 + (b.r() as f32 - a.r() as f32) * t) as u8,
-                            (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t) as u8,
-                            (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t) as u8,
-                            (alpha.clamp(0.0, 1.0) * 255.0) as u8)
+                    let op = self.s.island_opacity.clamp(0.0, 1.0);
+                    // RGBA 插值（通道+alpha 一起 lerp，与 WPF GradientStop 一致）
+                    let lerp4 = |a: [f32; 4], b: [f32; 4], t: f32| -> Color32 {
+                        let c = |i: usize| (a[i] + (b[i] - a[i]) * t).clamp(0.0, 255.0) as u8;
+                        Color32::from_rgba_unmultiplied(c(0), c(1), c(2), c(3))
                     };
-                    let top = mixc(base, Color32::WHITE, 0.38, op);
-                    let mid = mixc(base, Color32::WHITE, 0.06, op);
-                    let bot = mixc(base, Color32::BLACK, 0.22, op);
-                    let strips = 28;
-                    for i in 0..strips {
-                        let t0 = i as f32 / strips as f32;
-                        let col = if t0 < 0.45 {
-                            mixc(top, mid, t0 / 0.45, op)
-                        } else {
-                            mixc(mid, bot, (t0 - 0.45) / 0.55, op)
-                        };
-                        let y0 = island.min.y + t0 * island.height();
-                        let y1 = island.min.y + (i + 1) as f32 / strips as f32 * island.height() + 1.0;
-                        let inset = |y: f32| {
-                            let d = (y - island.min.y).min(island.max.y - y);
-                            if d < radius {
-                                radius - (radius * radius - (radius - d).powi(2)).max(0.0).sqrt()
-                            } else { 0.0 }
-                        };
-                        let ins = inset(y0).max(inset(y1.min(island.max.y)));
-                        painter.rect_filled(
-                            Rect::from_min_max(pos2(island.min.x + ins, y0),
-                                               pos2(island.max.x - ins, y1.min(island.max.y))),
-                            Rounding::ZERO, col);
-                    }
-                    // 顶部镜面高光带（C# HighlightBorder 顶部白 0.35 渐隐）
-                    for i in 0..10 {
-                        let t = i as f32 / 10.0;
-                        let a = (0.30 * (1.0 - t) * (1.0 - t) * 255.0) as u8;
-                        let y0 = island.min.y + 1.0 + t * island.height() * 0.38;
-                        let d = y0 - island.min.y;
-                        let ins = if d < radius {
-                            radius - (radius * radius - (radius - d).powi(2)).max(0.0).sqrt()
-                        } else { 1.0 };
-                        painter.rect_filled(
-                            Rect::from_min_max(pos2(island.min.x + ins, y0),
-                                               pos2(island.max.x - ins, y0 + island.height() * 0.38 / 10.0 + 1.0)),
-                            Rounding::ZERO, Color32::from_rgba_unmultiplied(255, 255, 255, a));
+                    let grad = |stops: &[(f32, [f32; 4])], t: f32| -> Color32 {
+                        for w in stops.windows(2) {
+                            if t <= w[1].0 {
+                                let k = (t - w[0].0) / (w[1].0 - w[0].0).max(0.001);
+                                return lerp4(w[0].1, w[1].1, k.clamp(0.0, 1.0));
+                            }
+                        }
+                        let l = stops[stops.len() - 1].1;
+                        Color32::from_rgba_unmultiplied(l[0] as u8, l[1] as u8, l[2] as u8, l[3] as u8)
+                    };
+                    let (br, bgc, bb) = (base.r() as f32, base.g() as f32, base.b() as f32);
+                    // 第一层 Capsule.Background：白 0x66@0 → 岛色 0xCC*op@0.45 → 岛色 0xE0*op@1
+                    let layer1 = [(0.0, [255.0, 255.0, 255.0, 0x66 as f32]),
+                                  (0.45, [br, bgc, bb, 0xCC as f32 * op]),
+                                  (1.0, [br, bgc, bb, 0xE0 as f32 * op])];
+                    // 第二层 HighlightBorder：白 0x59@0 → #331A1A20@0.35 → #401A1A20@0.8 → 白 0x1A@1
+                    let layer2 = [(0.0, [255.0, 255.0, 255.0, 0x59 as f32]),
+                                  (0.35, [0x1A as f32, 0x1A as f32, 0x20 as f32, 0x33 as f32]),
+                                  (0.8, [0x1A as f32, 0x1A as f32, 0x20 as f32, 0x40 as f32]),
+                                  (1.0, [255.0, 255.0, 255.0, 0x1A as f32])];
+                    let strips = 48;
+                    for layer in [&layer1[..], &layer2[..]] {
+                        for i in 0..strips {
+                            let t0 = i as f32 / strips as f32;
+                            let col = grad(layer, t0 + 0.5 / strips as f32);
+                            let y0 = island.min.y + t0 * island.height();
+                            let y1 = island.min.y + (i + 1) as f32 / strips as f32 * island.height() + 1.0;
+                            let inset = |y: f32| {
+                                let d = (y - island.min.y).min(island.max.y - y);
+                                if d < radius {
+                                    radius - (radius * radius - (radius - d).powi(2)).max(0.0).sqrt()
+                                } else { 0.0 }
+                            };
+                            let ins = inset(y0).max(inset(y1.min(island.max.y)));
+                            painter.rect_filled(
+                                Rect::from_min_max(pos2(island.min.x + ins, y0),
+                                                   pos2(island.max.x - ins, y1.min(island.max.y))),
+                                Rounding::ZERO, col);
+                        }
                     }
                 } else {
                     painter.rect_filled(island, Rounding::same(radius.round() as u8), self.island_bg());
