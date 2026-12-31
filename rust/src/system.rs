@@ -297,6 +297,14 @@ pub mod imp {
             Some(svc)
         }
     }
+    fn blanket<T: windows::core::Interface>(obj: &T) {
+        unsafe {
+            if let Ok(unk) = obj.cast::<windows::core::IUnknown>() {
+                let _ = CoSetProxyBlanket(&unk, 10, 0, PCWSTR::null(),
+                    RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE);
+            }
+        }
+    }
     fn wmi_query_first(svc: &windows::Win32::System::Wmi::IWbemServices, wql: &str)
         -> Option<windows::Win32::System::Wmi::IWbemClassObject>
     {
@@ -305,14 +313,18 @@ pub mod imp {
             let lang = windows::core::BSTR::from("WQL");
             let q = windows::core::BSTR::from(wql);
             let en = svc.ExecQuery(&lang, &q,
-                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None).ok()?;
+                WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, None)
+                .map_err(|e| eprintln!("[brightness] ExecQuery failed: {e:?}")).ok()?;
+            blanket(&en); // 枚举器代理也要 impersonate，只设 svc 不够（C# 内部全设）
             let mut objs = [None];
             let mut returned = 0u32;
             // WBEM_INFINITE=-1：冷启动枚举可能超 2 秒，超时别当无对象
             let hr = en.Next(-1, &mut objs, &mut returned);
             if hr.is_err() { eprintln!("[brightness] WMI Next failed: {hr:?}"); return None; }
-            if returned == 0 { return None; }
-            objs[0].take()
+            if returned == 0 { eprintln!("[brightness] query empty: {wql}"); return None; }
+            let obj = objs[0].take()?;
+            blanket(&obj);
+            Some(obj)
         }
     }
     fn variant_u8(obj: &windows::Win32::System::Wmi::IWbemClassObject, name: &str) -> Option<u8> {
@@ -366,7 +378,20 @@ pub mod imp {
             if obj.Get(PCWSTR(wide("__PATH").as_ptr()), 0, &mut path_var, None, None).is_err() {
                 eprintln!("[brightness] __PATH read failed"); return;
             }
-            let Ok(path) = windows::core::BSTR::try_from(&path_var) else { return };
+            let path = match windows::core::BSTR::try_from(&path_var) {
+                Ok(p) if !p.is_empty() => p,
+                _ => {
+                    // __PATH 为空时用 InstanceName 拼相对路径（部分机型如此）
+                    let mut name_var = windows::core::VARIANT::default();
+                    let _ = obj.Get(PCWSTR(wide("InstanceName").as_ptr()), 0, &mut name_var, None, None);
+                    match windows::core::BSTR::try_from(&name_var) {
+                        Ok(n) if !n.is_empty() => windows::core::BSTR::from(
+                            format!("WmiMonitorBrightnessMethods.InstanceName=\"{}\"", n.to_string().replace('\\', "\\\\").replace('"', "\\\""))),
+                        _ => { eprintln!("[brightness] no instance path"); return; }
+                    }
+                }
+            };
+            eprintln!("[brightness] set {v:.2} via {path}");
             // 规范路径：从类对象 GetMethod 取入参类（实例上 GetMethod 部分机型返回无效操作，
             // C# InvokeMethod 内部走的也是类定义）
             let class_path = windows::core::BSTR::from("WmiMonitorBrightnessMethods");

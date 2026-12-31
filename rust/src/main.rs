@@ -284,12 +284,23 @@ impl App {
         let (bright_tx, bright_rx) = channel::<Option<f32>>();
         let (bright_set_tx, bright_set_rx) = channel::<f32>();
         std::thread::spawn(move || {
-            let mut last_set: Option<f32> = None;
+            // 写请求 200ms 内响应（旧版睡 1.5s，拖完半天才生效像没修好）；
+            // 读回 1.5s 一次同步键盘改动
+            let mut last_get = Instant::now() - Duration::from_secs(2);
             loop {
-                while let Ok(v) = bright_set_rx.try_recv() { last_set = Some(v); }
-                if let Some(v) = last_set.take() { system::brightness_set(v); }
-                let _ = bright_tx.send(system::brightness_get());
-                std::thread::sleep(Duration::from_millis(1500));
+                match bright_set_rx.recv_timeout(Duration::from_millis(200)) {
+                    Ok(mut v) => {
+                        while let Ok(nv) = bright_set_rx.try_recv() { v = nv; } // 只写最新
+                        system::brightness_set(v);
+                        last_get = Instant::now() - Duration::from_secs(2);
+                    }
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(_) => {}
+                }
+                if last_get.elapsed() > Duration::from_millis(1500) {
+                    last_get = Instant::now();
+                    let _ = bright_tx.send(system::brightness_get());
+                }
             }
         });
         // 托盘（第 33 条）：原生 Win32 实现，动作经通道到 UI 线程
@@ -1532,8 +1543,13 @@ impl App {
         // 右：音乐符脉冲（播放时，C# MusicNoteText ♪ 17px accent 色脉冲；
         // 最后画保证不被歌词盖住，右距留够不贴边截断）
         if self.media.playing {
-            let pulse = 0.8 + 0.2 * (time * 4.0).sin() as f32;
-            draw_note(&p, pos2(island.max.x - 23.0, cy), 19.0, with_alpha(accent, pulse));
+            // 脉冲（C# MusicNoteText：650ms AutoReverse SineEase 透明度 0.45↔1）；
+            // 尺寸同步呼吸 17↔20px，满帧正弦
+            let ph = ((time / 0.65) % 2.0) as f32;
+            let tri = if ph < 1.0 { ph } else { 2.0 - ph };
+            let ease = 0.5 - 0.5 * (tri * std::f32::consts::PI).cos();
+            draw_note(&p, pos2(island.max.x - 23.0, cy), 17.0 + 3.0 * ease,
+                      with_alpha(accent, 0.45 + 0.55 * ease));
         }
     }
 
