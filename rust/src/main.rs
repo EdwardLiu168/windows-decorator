@@ -82,6 +82,7 @@ struct App {
     sort_anim_at: Option<Instant>,
     sort_p: f32,
     sort_v: f32,
+    sort_last: Option<Instant>,
     sort_btn_rect: Option<Rect>,
     sort_pop_rect: Option<Rect>,
     cap_w_disp: Option<f32>,
@@ -372,6 +373,7 @@ impl App {
             sort_anim_at: None,
             sort_p: 0.0,
             sort_v: 0.0,
+            sort_last: None,
             sort_btn_rect: None,
             sort_pop_rect: None,
             cap_w_disp: None,
@@ -2463,7 +2465,12 @@ impl App {
         // 开/关都走同一弹簧，关到 p~0 才停画。
         {
             let target = if self.sort_open { 1.0 } else { 0.0 };
-            let dt = ui.ctx().input(|i| i.stable_dt).clamp(0.001, 0.05);
+            // 97c 帧同步：stable_dt 是预测帧时，掉帧时弹簧慢动作再跳；
+            // 用真实墙钟 dt（夹 1/30 防大跳）积分，曲线与显示帧对齐
+            let now_i = Instant::now();
+            let dt = self.sort_last.map(|t| now_i.duration_since(t).as_secs_f32())
+                .unwrap_or(1.0 / 60.0).clamp(0.0005, 1.0 / 30.0);
+            self.sort_last = Some(now_i);
             let steps = ((dt / (1.0 / 480.0)).ceil() as i32).max(1);
             let h = dt / steps as f32;
             for _ in 0..steps {
@@ -2480,28 +2487,36 @@ impl App {
         if self.sort_p > 0.01 {
             let back = self.sort_p.clamp(0.0, 1.18);
             let pop_full = Rect::from_min_size(pos2(content.max.x - 152.0, content.min.y + 232.0), vec2(152.0, 84.0));
-            let pop = Rect::from_center_size(pop_full.center(), pop_full.size() * (0.55 + 0.45 * back));
+            // 97c 锚点固定右上角（贴排序按钮长出来），旧版中心缩放四边乱飘；
+            // 内层行高/字号/圆角同比例缩放，旧版字号不变在小框里挤压跳动
+            let sc = 0.55 + 0.45 * back;
+            let pop = Rect::from_min_size(
+                pos2(pop_full.max.x - pop_full.width() * sc, pop_full.min.y),
+                pop_full.size() * sc);
+            let fade = (self.sort_p * 1.6).clamp(0.0, 1.0);
             self.sort_pop_rect = Some(pop_full); // 排除区用最终尺寸，弹出动画中也能点
             // 不透明覆盖（47/59/68）：岛色实底+阴影，进程列表不许透出来；
             // island_bg 带用户透明度，旧版半透明且画在列表之前被反盖
             p.rect_filled(pop.translate(vec2(0.0, 4.0)), Rounding::same(14),
-                Color32::from_rgba_unmultiplied(0, 0, 0, 110));
+                Color32::from_rgba_unmultiplied(0, 0, 0, (110.0 * fade) as u8));
             let bg = self.bg_current;
-            p.rect_filled(pop, Rounding::same(14),
-                Color32::from_rgb((bg.r() as u16 + 18).min(255) as u8,
+            p.rect_filled(pop, Rounding::same((14.0 * sc) as u8),
+                Color32::from_rgba_unmultiplied((bg.r() as u16 + 18).min(255) as u8,
                                   (bg.g() as u16 + 18).min(255) as u8,
-                                  (bg.b() as u16 + 22).min(255) as u8));
+                                  (bg.b() as u16 + 22).min(255) as u8,
+                                  (255.0 * fade) as u8));
             p.rect_stroke(pop, Rounding::same((14.0) as u8),
                 Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 70)), egui::StrokeKind::Inside);
             for (i, (label, by_cpu)) in [("按 CPU", true), ("按内存", false)].iter().enumerate() {
                 let r = Rect::from_min_size(
-                    pos2(pop.min.x + 6.0, pop.min.y + 6.0 + i as f32 * 36.0), vec2(pop.width() - 12.0, 32.0));
+                    pos2(pop.min.x + 6.0 * sc, pop.min.y + (6.0 + i as f32 * 36.0) * sc),
+                    vec2(pop.width() - 12.0 * sc, 32.0 * sc));
                 let resp = ui.interact(r, egui::Id::new(("sort-opt", i)), if self.sort_open { Sense::click() } else { Sense::hover() });
                 if self.sort_by_cpu == *by_cpu {
                     p.rect_filled(r, Rounding::same((10.0) as u8), with_alpha(accent, 0.35));
                 }
-                p.text(r.min + vec2(12.0, 16.0), Align2::LEFT_CENTER, *label,
-                       font(13.0), Color32::WHITE);
+                p.text(r.min + vec2(12.0 * sc, 16.0 * sc), Align2::LEFT_CENTER, *label,
+                       font(13.0 * sc), with_alpha(Color32::WHITE, fade));
                 if resp.clicked() {
                     self.sort_by_cpu = *by_cpu;
                     self.sort_open = false;
