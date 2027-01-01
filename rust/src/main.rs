@@ -2525,7 +2525,7 @@ impl App {
                 }
             }
         }
-        let scroll_out = egui::ScrollArea::vertical().id_salt("weather-scroll").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut child, |ui| {
+        let scroll_out = { let mut sa = egui::ScrollArea::vertical().id_salt("weather-scroll"); if let Some(off) = take_scroll_override(ui.ctx(), "weather-scroll") { sa = sa.vertical_scroll_offset(off); } sa }.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut child, |ui| {
             let Some(w) = self.weather.clone() else {
                 ui.label(egui::RichText::new("天气加载中…").color(Color32::WHITE));
                 return;
@@ -2866,7 +2866,7 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list_area));
         style_child(&mut child, accent);
         let rows = self.proc_rows.clone();
-        let scroll_out = egui::ScrollArea::vertical().id_salt("proc-list").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut child, |ui| {
+        let scroll_out = { let mut sa = egui::ScrollArea::vertical().id_salt("proc-list"); if let Some(off) = take_scroll_override(ui.ctx(), "proc-list") { sa = sa.vertical_scroll_offset(off); } sa }.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut child, |ui| {
             if rows.is_empty() {
                 ui.label(egui::RichText::new("正在统计进程占用…")
                     .color(Color32::from_rgb(0x8A, 0x94, 0xA6)).size(12.0));
@@ -2967,7 +2967,7 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
         style_child(&mut child, accent);
         let mut changed = false;
-        let scroll_out = egui::ScrollArea::vertical().id_salt("settings-scroll").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut child, |ui| {
+        let scroll_out = { let mut sa = egui::ScrollArea::vertical().id_salt("settings-scroll"); if let Some(off) = take_scroll_override(ui.ctx(), "settings-scroll") { sa = sa.vertical_scroll_offset(off); } sa }.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut child, |ui| {
             ui.label(egui::RichText::new("设置").font(bold(17.0)).color(Color32::WHITE));
             let s = &mut self.s;
             section(ui, "外观");
@@ -3243,6 +3243,9 @@ fn slider_row_accent(ui: &mut egui::Ui, label: &str, value: &mut f32,
 /// 贴岛边缘的自绘滚动条：egui 自带条只能贴内容区右缘（内容区内缩岛边 18px，
 /// 条就悬在岛内 14px 处，Edward：太影响观感）。自绘细条距岛边 ~4px，
 /// 上下端避开圆角弧，悬停变宽变亮（动画），内容放得下时不画。
+fn take_scroll_override(ctx: &egui::Context, salt: &str) -> Option<f32> {
+    ctx.data_mut(|d| d.remove_temp::<f32>(egui::Id::new(("scroll-override", salt))))
+}
 fn draw_edge_scrollbar(ui: &egui::Ui, content: Rect, top: f32,
                        offset_y: f32, content_h: f32, view_h: f32, id: &str) {
     let max_off = content_h - view_h;
@@ -3262,6 +3265,25 @@ fn draw_edge_scrollbar(ui: &egui::Ui, content: Rect, top: f32,
     let frac = (offset_y / max_off).clamp(0.0, 1.0);
     let y = track_top + frac * (track_h - handle_h);
     let rect = Rect::from_min_size(pos2(cx - w/2.0, y), vec2(w, handle_h));
+    // 拖拽：自绘条旧版只画不交互，光标拖不动。轨道区 16px 宽可拖，
+    // 按指针位置算偏移存入 ctx，下一帧 ScrollArea vertical_offset 应用。
+    let track_rect = Rect::from_min_max(pos2(cx - 8.0, track_top), pos2(cx + 8.0, track_bot));
+    let resp = ui.interact(track_rect, egui::Id::new(("edge-scroll-drag", id)),
+        egui::Sense::click_and_drag());
+    if resp.dragged() || resp.clicked() {
+        if let Some(pp) = resp.interact_pointer_pos() {
+            let f = ((pp.y - track_top - handle_h / 2.0) / (track_h - handle_h).max(1.0))
+                .clamp(0.0, 1.0);
+            let salt = match id { "weather" => "weather-scroll",
+                "proc" => "proc-list", _ => "settings-scroll" };
+            ui.ctx().data_mut(|d| d.insert_temp(
+                egui::Id::new(("scroll-override", salt)), f * max_off));
+            ui.ctx().request_repaint();
+        }
+    }
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+    }
     ui.painter().rect_filled(rect, Rounding::same((w/2.0).ceil() as u8),
         Color32::from_rgba_unmultiplied(255, 255, 255, alpha));
 }
