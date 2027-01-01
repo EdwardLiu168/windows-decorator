@@ -1768,12 +1768,24 @@ impl App {
         let p = ui.painter().clone();
         let d = calendar::now_local();
         let night = d.hour >= 19 || d.hour < 6;
-        if let Some(wx) = self.weather.clone() {
-            let kind = weather_kind(wx.code, night);
-            if let Some(b64) = assets::weather_icon(kind) {
-                self.draw_tex(ui, Rect::from_center_size(
-                    pos2(island.min.x + 22.0, island.center().y), vec2(20.0, 20.0)), kind, b64);
+        // 紧凑胶囊同样中英指示：天气图标弹簧淡出，中/英过冲弹出淡回
+        let ime_t = self.ime_p.clamp(0.0, 1.0);
+        if ime_t < 0.98 {
+            ui.set_opacity(1.0 - ime_t);
+            if let Some(wx) = self.weather.clone() {
+                let kind = weather_kind(wx.code, night);
+                if let Some(b64) = assets::weather_icon(kind) {
+                    self.draw_tex(ui, Rect::from_center_size(
+                        pos2(island.min.x + 22.0, island.center().y), vec2(20.0, 20.0)), kind, b64);
+                }
             }
+            ui.set_opacity(1.0);
+        }
+        if ime_t > 0.02 {
+            let label = if self.ime_native.unwrap_or(true) { "中" } else { "英" };
+            let pop = 1.0 + 0.25 * (ime_t * std::f32::consts::PI).sin() * (1.0 - ime_t);
+            p.text(pos2(island.min.x + 22.0, island.center().y), Align2::CENTER_CENTER,
+                   label, bold(14.0 * pop), with_alpha(self.accent(), ime_t));
         }
         p.text(pos2(island.center().x + 14.0, island.center().y), Align2::CENTER_CENTER,
                format!("{:02}:{:02}", d.hour, d.minute),
