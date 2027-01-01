@@ -116,6 +116,7 @@ struct App {
     page_dir: f32,
     mode_cache: Option<(system::DisplayMode, Instant)>,
     notices: Vec<notify::Notice>,
+    dnd_p: f32, dnd_v: f32, dnd_last: Option<Instant>,
     notice_rx: Receiver<Vec<notify::Notice>>,
 }
 
@@ -415,7 +416,7 @@ impl App {
             page_anim_at: None,
             page_dir: 1.0,
             mode_cache: None,
-            notices: Vec::new(),
+            notices: Vec::new(), dnd_p: 0.0, dnd_v: 0.0, dnd_last: None,
             notice_rx: { let (tx,rx)=channel(); notify::start(tx); rx },
         }
     }
@@ -1466,7 +1467,7 @@ fn animating_check(p: f32, target: f32) -> bool { (p - target).abs() > 0.001 }
 
 impl App {
     fn active_notices(&self) -> Vec<notify::Notice> {
-        if !self.s.notify_enabled { return Vec::new(); }
+        if !self.s.notify_enabled || self.s.dnd { return Vec::new(); }
         self.notices.iter().copied().filter(|n| match n.kind {
             notify::Kind::Qq => self.s.notify_qq,
             notify::Kind::Wechat => self.s.notify_wechat,
@@ -2025,6 +2026,69 @@ impl App {
         p.text(gear_c, Align2::CENTER_CENTER, "\u{E713}",
                FontId::new(15.0, egui::FontFamily::Name("mdl2".into())), gear_col);
         if resp.clicked() { self.goto_page(Page::Settings); }
+        // 免打扰月亮：齿轮左边，开实心关空心，弹簧填充+缩放动画
+        {
+            let target = if self.s.dnd {1.0} else {0.0};
+            let now = Instant::now();
+            let dt = self.dnd_last.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(0.016).clamp(0.0005, 1.0/30.0);
+            self.dnd_last = Some(now);
+            let mut rem = dt;
+            while rem > 0.0 { let h = rem.min(1.0/480.0);
+                let f = 320.0*(target-self.dnd_p) - 26.0*self.dnd_v;
+                self.dnd_v += f*h; self.dnd_p += self.dnd_v*h; rem -= h; }
+            if (self.dnd_p-target).abs()<0.002 && self.dnd_v.abs()<0.03 { self.dnd_p=target; self.dnd_v=0.0; }
+            if self.dnd_p != target { ui.ctx().request_repaint(); }
+            let moon_c = pos2(content.max.x - 56.0, content.max.y - 20.0);
+            let mr = Rect::from_center_size(moon_c, vec2(32.0,32.0));
+            let mresp = ui.interact(mr, egui::Id::new("dnd_moon"), Sense::click());
+            let t = self.dnd_p.clamp(0.0,1.15);
+            let scale = 1.0 + 0.18*(t*(1.0-t.clamp(0.0,1.0))*4.0).clamp(0.0,1.0) + if mresp.hovered(){0.08}else{0.0};
+            let r_out = 8.0*scale;
+            let base_col = if mresp.hovered()||self.s.dnd { Color32::WHITE }
+                else { Color32::from_rgba_unmultiplied(255,255,255,153) };
+            // 月牙：大圆减偏心小圆。实心=填充月牙，空心=只描月牙轮廓，t 插值填充透明度
+            let cut_c = pos2(moon_c.x + r_out*0.45, moon_c.y - r_out*0.35);
+            let fill_a = (t.clamp(0.0,1.0)*255.0) as u8;
+            if fill_a > 0 {
+                // 逐行扫描填充月牙（圆内且切割圆外），圆角光滑无方角
+                let steps = 24;
+                for i in 0..steps {
+                    let y0 = moon_c.y - r_out + 2.0*r_out*(i as f32)/steps as f32;
+                    let y1 = moon_c.y - r_out + 2.0*r_out*((i+1) as f32)/steps as f32;
+                    let ym = (y0+y1)/2.0;
+                    let dy = ym-moon_c.y; if dy.abs()>=r_out {continue;}
+                    let half = (r_out*r_out-dy*dy).sqrt();
+                    let (mut x0, x1) = (moon_c.x-half, moon_c.x+half);
+                    let dcy = ym-cut_c.y; let r_cut = r_out*0.82;
+                    if dcy.abs()<r_cut { let ch=(r_cut*r_cut-dcy*dcy).sqrt();
+                        if cut_c.x-ch < x1 { x0 = x0.max(cut_c.x+ch.min(x1-cut_c.x)); }
+                        // 右侧被切：实际月牙在左，右界收到切割圆左缘
+                        let xr = (cut_c.x-ch).clamp(x0, x1);
+                        p.rect_filled(Rect::from_min_max(pos2(x0,y0),pos2(xr,y1)),0.0,
+                            Color32::from_rgba_unmultiplied(base_col.r(),base_col.g(),base_col.b(),fill_a));
+                    } else {
+                        p.rect_filled(Rect::from_min_max(pos2(x0,y0),pos2(x1,y1)),0.0,
+                            Color32::from_rgba_unmultiplied(base_col.r(),base_col.g(),base_col.b(),fill_a));
+                    }
+                }
+            }
+            // 空心轮廓：外圆弧+切割圆弧描边，t 越大越淡
+            let line_a = ((1.0-t.clamp(0.0,1.0))*base_col.a() as f32) as u8;
+            if line_a > 0 {
+                let lc = Color32::from_rgba_unmultiplied(base_col.r(),base_col.g(),base_col.b(),line_a);
+                let pts: Vec<Pos2> = (0..=40).map(|i|{let a=std::f32::consts::TAU*i as f32/40.0;
+                    pos2(moon_c.x+r_out*a.cos(), moon_c.y+r_out*a.sin())}).collect();
+                p.add(egui::Shape::line(pts, Stroke::new(1.6, lc)));
+                let r_cut=r_out*0.82;
+                let pts2: Vec<Pos2> = (0..=40).map(|i|{let a=std::f32::consts::TAU*i as f32/40.0;
+                    pos2(cut_c.x+r_cut*a.cos(), cut_c.y+r_cut*a.sin())}).collect();
+                // 只画切割圆在月亮内的弧段近似：整圆淡描会露外圈，故裁剪点
+                let pts2: Vec<Pos2> = pts2.into_iter().filter(|q| q.distance(moon_c) <= r_out+0.5).collect();
+                if pts2.len()>1 { p.add(egui::Shape::line(pts2, Stroke::new(1.6, lc))); }
+            }
+            if mresp.clicked() { self.s.dnd = !self.s.dnd; self.s.save(); ui.ctx().request_repaint(); }
+        }
+
 
         self.update_resources();
     }
