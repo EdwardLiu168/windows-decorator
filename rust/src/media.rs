@@ -9,6 +9,7 @@ pub struct MediaInfo {
     pub duration_secs: f64,
     pub lyric: String, // 当前行
     pub has_session: bool,
+    pub cover_changed: bool, // false=封面未变，UI 沿用旧封面（省每400ms全量克隆）
     pub cover: Vec<u8>, // SMTC 专辑封面 PNG/JPEG 字节（切歌刷新，第 73 条）
     pub album: String,
     pub sessions: Vec<(String, bool)>, // (app_id, playing) 多音乐选择器（第 4 条）

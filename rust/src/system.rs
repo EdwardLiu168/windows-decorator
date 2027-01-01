@@ -759,6 +759,16 @@ pub mod imp {
 pub use imp::*;
 
 /// 内存占用日志（工作集/私有），写 %AppData%\WindowsDecorator\memory.log
+/// 工作集修剪：空闲折叠时把冷页还给系统（任务管理器数字真实下降，
+/// 再展开时按需调回，冷页多为字体/图标缓存，调回代价小）
+pub fn trim_working_set() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let _ = EmptyWorkingSet(GetCurrentProcess());
+    }
+}
 pub fn log_memory(textures: usize) {
     #[cfg(windows)]
     unsafe {

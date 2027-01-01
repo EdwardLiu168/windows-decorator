@@ -200,6 +200,7 @@ impl App {
             let mut cover_changed_at = Instant::now();
             let mut cover_bytes: Vec<u8> = Vec::new();
             let mut stale_cover: Option<Vec<u8>> = None;
+            let mut sent_cover: Vec<u8> = Vec::new();
             loop {
                 let mut info = media::poll_selected(&selected_thread.lock().unwrap().clone());
                 if !info.has_session || info.title.is_empty() {
@@ -238,7 +239,15 @@ impl App {
                         stale_cover = None;
                     }
                 }
-                info.cover = cover_bytes.clone();
+                // 封面只在变化时发送（旧版每 400ms 全量克隆+通道传递，堆 churn）
+                if cover_bytes != sent_cover {
+                    sent_cover = cover_bytes.clone();
+                    info.cover = cover_bytes.clone();
+                    info.cover_changed = true;
+                } else {
+                    info.cover = Vec::new();
+                    info.cover_changed = false;
+                }
                 // 歌词：切歌清空不串歌（75），失败 20s 后重试（C# 同）
                 let lkey = format!("{}|{}", info.title, info.artist);
                 let need_fetch = if lkey != lyric_key {
@@ -553,6 +562,37 @@ impl App {
     }
 }
 
+/// 内存映射系统字体文件：页面与系统共享（文件映射），不进私有内存。
+/// 旧版 fs::read 把雅黑常规+粗体+Segoe 等 ~40MB 全量读进堆，是 180MB 的大头之一。
+/// 映射故意泄漏（进程生命周期内常驻，与字体同寿命）。
+#[cfg(windows)]
+fn mmap_font(path: &str) -> Option<&'static [u8]> {
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, INVALID_HANDLE_VALUE};
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, GetFileSizeEx, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, OPEN_EXISTING,
+    };
+    use windows::Win32::System::Memory::{
+        CreateFileMappingW, MapViewOfFile, FILE_MAP_READ, PAGE_READONLY,
+    };
+    unsafe {
+        let wide: Vec<u16> = path.encode_utf16().chain([0]).collect();
+        let file = CreateFileW(PCWSTR(wide.as_ptr()), GENERIC_READ.0, FILE_SHARE_READ,
+            None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None).ok()?;
+        if file == INVALID_HANDLE_VALUE { return None; }
+        let mut size: i64 = 0;
+        if GetFileSizeEx(file, &mut size).is_err() || size <= 0 {
+            let _ = CloseHandle(file); return None;
+        }
+        let mapping = CreateFileMappingW(file, None, PAGE_READONLY, 0, 0, PCWSTR::null());
+        let _ = CloseHandle(file);
+        let mapping = mapping.ok()?;
+        let view = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0);
+        let _ = CloseHandle(mapping);
+        if view.Value.is_null() { return None; }
+        Some(std::slice::from_raw_parts(view.Value as *const u8, size as usize))
+    }
+}
 fn install_fonts(ctx: &egui::Context) {
     // egui 无 CJK 回退：读系统微软雅黑（不打包字体进 exe）
     let mut fonts = egui::FontDefinitions::default();
@@ -560,16 +600,16 @@ fn install_fonts(ctx: &egui::Context) {
     {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
         for (name, file) in [("yahei", "msyh.ttc"), ("yahei-bold", "msyhbd.ttc")] {
-            if let Ok(bytes) = std::fs::read(format!(r"{windir}\Fonts\{file}")) {
-                fonts.font_data.insert(name.into(), egui::FontData::from_owned(bytes).into());
+            if let Some(bytes) = mmap_font(&format!(r"{windir}\Fonts\{file}")) {
+                fonts.font_data.insert(name.into(), egui::FontData::from_static(bytes).into());
             }
         }
         // 数字字体对齐 C#（YaHei UI, Segoe UI + SemiBold + Tabular）：
         // Segoe UI Semibold 数字等宽又好看，别用 Consolas 等宽体（Edward 说太丑）
         for (name, file) in [("segoe-sb", "seguisb.ttf"), ("segoe", "segoeui.ttf"),
                              ("mdl2", "segmdl2.ttf")] {
-            if let Ok(bytes) = std::fs::read(format!(r"{windir}\Fonts\{file}")) {
-                fonts.font_data.insert(name.into(), egui::FontData::from_owned(bytes).into());
+            if let Some(bytes) = mmap_font(&format!(r"{windir}\Fonts\{file}")) {
+                fonts.font_data.insert(name.into(), egui::FontData::from_static(bytes).into());
             }
         }
         if fonts.font_data.contains_key("yahei") {
@@ -624,13 +664,14 @@ fn install_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+fn q(size: f32) -> f32 { (size * 2.0).round() / 2.0 } // 字号量化 0.5，防字形图集按连续字号膨胀
 fn bold(size: f32) -> FontId {
-    FontId::new(size, egui::FontFamily::Name("bold".into()))
+    FontId::new(q(size), egui::FontFamily::Name("bold".into()))
 }
-fn font(size: f32) -> FontId { FontId::proportional(size) }
+fn font(size: f32) -> FontId { FontId::proportional(q(size)) }
 /// 数字字体（C# SemiBold Tabular）：时钟/百分比/资源数字统一走这里
 fn digits(size: f32) -> FontId {
-    FontId::new(size, egui::FontFamily::Name("digits".into()))
+    FontId::new(q(size), egui::FontFamily::Name("digits".into()))
 }
 
 fn text_w(p: &egui::Painter, text: &str, f: FontId) -> f32 {
@@ -972,7 +1013,8 @@ impl eframe::App for App {
         }
 
         // 数据接收
-        while let Ok(m) = self.media_rx.try_recv() {
+        while let Ok(mut m) = self.media_rx.try_recv() {
+            if !m.cover_changed { m.cover = std::mem::take(&mut self.media.cover); }
             // 本地播放时钟锚点（45/56）：媒体线程 400ms 一报，
             // 歌词偏移若直接用报告位置就是 400ms 一跳的 PPT
             self.pos_base = m.position_secs;
@@ -1152,8 +1194,9 @@ impl eframe::App for App {
             }
         }
         // 内存日志：每 60s 报工作集/私有内存/纹理数到 memory.log，优化有据可查
-        if self.mem_log_at.map(|t|t.elapsed()>Duration::from_secs(60)).unwrap_or(true) {
+        if self.mem_log_at.map(|t|t.elapsed()>Duration::from_secs(15)).unwrap_or(true) {
             self.mem_log_at=Some(Instant::now());
+            if !self.expanded { system::trim_working_set(); }
             system::log_memory(self.textures.len());
         }
         // 满帧动画；静止 50ms 刷新（胶囊图标动画/托盘/穿透判定，第 53 条）
