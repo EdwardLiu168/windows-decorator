@@ -200,17 +200,23 @@ mod imp {
     // 通知中心监听（合规）：只看通知来自哪个应用（AUMID），不读标题/内容。
     // 新版 Outlook 后台 olkBg 收邮件只发系统 toast、从不闪任务栏（日志实证零 FLASH），
     // QQ toast 也比任务栏闪烁早到——五家统一走这里提速，闪烁作兜底。
-    pub static TOAST: std::sync::Mutex<Option<std::collections::HashMap<&'static str,std::time::Instant>>> =
+    pub static TOAST: std::sync::Mutex<Option<std::collections::HashMap<&'static str,std::time::SystemTime>>> =
         std::sync::Mutex::new(None);
     // 已读水位：切到该应用/点图标清除后，旧 toast 不得再塞回（Outlook 删不掉根因：
     // active 清了但 TOAST 表留 300s，下一轮 or_insert 又复活）
-    pub static DISMISSED: std::sync::Mutex<Option<std::collections::HashMap<&'static str,std::time::Instant>>> =
+    pub static DISMISSED: std::sync::Mutex<Option<std::collections::HashMap<&'static str,std::time::SystemTime>>> =
         std::sync::Mutex::new(None);
+    // 待清除队列：clear_kind 必须连 run 循环的 active 表一起清。
+    // 旧版只清 TOAST+水位，active 里通知永存 → UI 的 dismissed_kinds
+    // 永不释放，右键消除一次之后该应用新消息全被过滤（Edward 实测）。
+    pub static PENDING_CLEAR: std::sync::Mutex<Vec<&'static str>> =
+        std::sync::Mutex::new(Vec::new());
     pub fn clear_kind(kind: Kind) {
         if let Ok(mut g)=TOAST.lock(){ if let Some(m)=g.as_mut(){ m.remove(kind.key()); } }
         if let Ok(mut g)=DISMISSED.lock(){
-            g.get_or_insert_with(Default::default).insert(kind.key(),std::time::Instant::now());
+            g.get_or_insert_with(Default::default).insert(kind.key(),std::time::SystemTime::now());
         }
+        if let Ok(mut q)=PENDING_CLEAR.lock(){ if !q.contains(&kind.key()){ q.push(kind.key()); } }
         log(&format!("clear kind={}",kind.key()));
         if let Some(ctx)=WAKE.get(){ctx.request_repaint();}
     }
@@ -248,10 +254,23 @@ mod imp {
                     if let Some(k)=kind_of_aumid(&aumid){ present_kinds.insert(k.key()); }
                     if !first && !seen.contains(&id){
                         if let Some(k)=kind_of_aumid(&aumid){
-                            log(&format!("toast new kind={}",k.key()));
-                            let mut g=TOAST.lock().unwrap();
-                            g.get_or_insert_with(Default::default).insert(k.key(),std::time::Instant::now());
-                            if let Some(ctx)=WAKE.get(){ctx.request_repaint();}
+                            // toast 创建时间（100ns/1601 起）→ SystemTime；
+                            // 右键消除后才被轮询到的旧 toast 不得复活，
+                            // 消除之后新到的 toast 创建时间 > 水位，正常上岛
+                            let created=note.CreationTime().ok().and_then(|dt|{
+                                let unix=dt.UniversalTime/10_000_000-11_644_473_600;
+                                if unix>0 { Some(std::time::UNIX_EPOCH+std::time::Duration::from_secs(unix as u64)) } else { None }
+                            }).unwrap_or_else(std::time::SystemTime::now);
+                            let dismissed=DISMISSED.lock().ok()
+                                .and_then(|g|g.as_ref().and_then(|d|d.get(k.key()).copied()));
+                            if dismissed.map(|d|created<=d).unwrap_or(false){
+                                log(&format!("toast old skipped kind={}",k.key()));
+                            } else {
+                                log(&format!("toast new kind={}",k.key()));
+                                let mut g=TOAST.lock().unwrap();
+                                g.get_or_insert_with(Default::default).insert(k.key(),created);
+                                if let Some(ctx)=WAKE.get(){ctx.request_repaint();}
+                            }
                         }
                     }
                 }
@@ -289,7 +308,13 @@ mod imp {
             let mut last_sent:Vec<Notice>=Vec::new();
             let mut last_enum=std::time::Instant::now()-std::time::Duration::from_secs(1);
             let mut flash_logged:HashMap<&'static str,std::time::Instant>=HashMap::new();
+            // 已消除抑制：消除当前消息后，同一条未读的闪烁/标题不得立刻塞回；
+            // 条件消失（读了）或新 toast 到达即解除，以后新消息照常上岛
+            let mut suppressed:std::collections::HashSet<&'static str>=std::collections::HashSet::new();
             loop{
+                if let Ok(mut q)=PENDING_CLEAR.lock(){
+                    for key in q.drain(..){ active.remove(key); suppressed.insert(key); }
+                }
                 // 100ms 超时轮询（QQ 延迟根治：旧 500ms+逐窗查进程名）：切过去即清除该应用提醒
                 let mut msg=MSG::default();
                 let r=MsgWaitForMultipleObjects(None,false,50,QS_ALLINPUT);
@@ -305,7 +330,7 @@ mod imp {
                                         flash_logged.insert(k.key(),now);
                                         log(&format!("shell FLASH kind={}",k.key()));
                                     }
-                                    if GetForegroundWindow()!=h{
+                                    if GetForegroundWindow()!=h && !suppressed.contains(k.key()){
                                         active.entry(k.key()).or_insert((Notice{kind:k,hwnd:msg.lParam.0},now));
                                     }
                                 }
@@ -316,7 +341,10 @@ mod imp {
                 }
                 // 兜底轮询：QQ/微信标题未读标记（只判有无，不读/不记内容）
                 unsafe extern "system" fn enum_cb(h:HWND,l:LPARAM)->BOOL{
-                    let active=&mut *(l.0 as *mut HashMap<&'static str,(Notice,std::time::Instant)>);
+                    let st=&mut *(l.0 as *mut (HashMap<&'static str,(Notice,std::time::Instant)>,
+                        std::collections::HashSet<&'static str>,
+                        std::collections::HashSet<&'static str>));
+                    let (active,suppressed,cond)=(&mut st.0,&st.1,&mut st.2);
                     if let Some(k)=kind_of(h){
                         let mut buf=[0u16;512];
                         let n=GetWindowTextW(h,&mut buf);
@@ -329,7 +357,8 @@ mod imp {
                             let mut wi=WINDOWINFO{cbSize:std::mem::size_of::<WINDOWINFO>() as u32,..Default::default()};
                             let flashing=GetWindowInfo(h,&mut wi).is_ok()
                                 && wi.dwWindowStatus & 0x0002 != 0;
-                            if (unread||flashing) && GetForegroundWindow()!=h{
+                            if unread||flashing{ cond.insert(k.key()); }
+                            if (unread||flashing) && GetForegroundWindow()!=h && !suppressed.contains(k.key()){
                                 if !active.contains_key(k.key()){
                                     log(&format!("fallback kind={} unread={unread} flashing={flashing}",k.key()));
                                 }
@@ -340,18 +369,28 @@ mod imp {
                 }
                 if last_enum.elapsed()>=std::time::Duration::from_millis(500){
                     last_enum=std::time::Instant::now();
-                    let _=EnumWindows(Some(enum_cb),LPARAM(&mut active as *mut _ as isize));
+                    let mut st: (HashMap<&'static str,(Notice,std::time::Instant)>,
+                        std::collections::HashSet<&'static str>,
+                        std::collections::HashSet<&'static str>) =
+                        (std::mem::take(&mut active),suppressed.clone(),
+                        std::collections::HashSet::new());
+                    let _=EnumWindows(Some(enum_cb),LPARAM(&mut st as *mut _ as isize));
+                    active=st.0;
+                    // 未读/闪烁条件已消失（消息读了）→ 解除抑制，下条新消息正常上岛
+                    suppressed.retain(|k|st.2.contains(k));
                 }
                 // 合并通知中心 toast（Outlook 主通道 / QQ 提速）
                 if let Ok(mut g)=TOAST.lock(){
                     if let Some(m)=g.as_mut(){
-                        m.retain(|_,at|at.elapsed()<std::time::Duration::from_secs(300));
+                        m.retain(|_,at|at.elapsed().map(|e|e<std::time::Duration::from_secs(300)).unwrap_or(true));
                         let dismissed=DISMISSED.lock().ok()
                             .and_then(|g|g.as_ref().map(|d|d.clone())).unwrap_or_default();
                         for (key,at) in m.iter(){
                             if dismissed.get(key).map(|d|at<=d).unwrap_or(false){ continue; }
+                            // 消除之后新到的 toast = 真新消息，解除抑制照常上岛
+                            suppressed.remove(key);
                             let kind=match *key{"qq"=>Kind::Qq,"wechat"=>Kind::Wechat,"wxwork"=>Kind::WxWork,"dingtalk"=>Kind::Dingtalk,_=>Kind::Outlook};
-                            active.entry(key).or_insert((Notice{kind,hwnd:0},*at));
+                            active.entry(key).or_insert((Notice{kind,hwnd:0},std::time::Instant::now()));
                         }
                     }
                 }

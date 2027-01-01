@@ -1825,31 +1825,42 @@ impl App {
         let dt = self.batt_last.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(0.0);
         self.batt_last = Some(now); // 必须无条件更新，否则首次 None 时 dt 恒 0、弹簧永不启动、图标冻住
         if dt > 0.001 {
+            // 软弹簧（k=210, ζ≈0.72）：拔插过渡约 0.45s 带一点过冲，不硬不拖
             let mut rem = dt.clamp(0.0005, 1.0/30.0);
             while rem > 0.0 { let h = rem.min(1.0/480.0);
-                let f = 300.0*(target-self.batt_p) - 24.0*self.batt_v;
+                let f = 210.0*(target-self.batt_p) - 20.9*self.batt_v;
                 self.batt_v += f*h; self.batt_p += self.batt_v*h; rem -= h; }
             if (self.batt_p-target).abs()<0.002 && self.batt_v.abs()<0.03 {
                 self.batt_p=target; self.batt_v=0.0;
             }
         }
         if self.batt_p != target { ui.ctx().request_repaint(); }
+        // 顺序交叉：旧图标先缩淡（t<0.5 退场），新图标后胀入（t>0.35 进场），
+        // 中段不再两图同亮叠成一团；整体轻抬 2.5px 像被弹簧托起
         let t = self.batt_p.clamp(0.0, 1.0);
-        let pop = 1.0 + 0.22*(t*(1.0-t)*4.0).clamp(0.0,1.0);
-        let rect = Rect::from_center_size(center, vec2(size*pop, size*pop));
-        // tint alpha 交叉淡入（ui 只读引用，不能 set_opacity）
+        let ss = |x: f32| { let x=x.clamp(0.0,1.0); x*x*(3.0-2.0*x) };
+        let lift = -2.5 * (t*std::f32::consts::PI).sin();
+        let pop = 1.0 + 0.06 * (t*std::f32::consts::PI).sin();
+        let c = center + vec2(0.0, lift);
         let uv = Rect::from_min_max(pos2(0.0,0.0), pos2(1.0,1.0));
-        if t < 0.999 {
+        let batt_alpha = 1.0 - ss((t-0.05)/0.45);
+        if batt_alpha > 0.003 {
+            let sc = (1.0 - 0.18*ss(t/0.6)) * pop;
+            let rect = Rect::from_center_size(c, vec2(size*sc, size*sc));
             let idx = (pct.clamp(1, 100) - 1) as usize;
             if let Some(id)=self.texture(ui.ctx(), &format!("battery-{}", pct.clamp(1,100)), assets::BATTERY[idx]) {
                 ui.painter().image(id, rect, uv,
-                    Color32::from_rgba_unmultiplied(255,255,255,((1.0-t)*255.0) as u8));
+                    Color32::from_rgba_unmultiplied(255,255,255,(batt_alpha*255.0) as u8));
             }
         }
-        if t > 0.001 {
+        let chg_alpha = ss((t-0.35)/0.5);
+        if chg_alpha > 0.003 {
+            // 过冲段（p>1）额外胀一点，落稳回 1
+            let sc = (0.78 + 0.22*ss((t-0.3)/0.7) + 0.10*(self.batt_p-1.0).max(0.0)) * pop;
+            let rect = Rect::from_center_size(c, vec2(size*sc, size*sc));
             if let Some(id)=self.texture(ui.ctx(), "battery-charging", assets::BATTERY_CHARGING) {
                 ui.painter().image(id, rect, uv,
-                    Color32::from_rgba_unmultiplied(255,255,255,(t*255.0) as u8));
+                    Color32::from_rgba_unmultiplied(255,255,255,(chg_alpha*255.0) as u8));
             }
         }
     }
@@ -2394,7 +2405,7 @@ impl App {
                 }
             }
         }
-        egui::ScrollArea::vertical().id_salt("weather-scroll").show(&mut child, |ui| {
+        let scroll_out = egui::ScrollArea::vertical().id_salt("weather-scroll").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut child, |ui| {
             let Some(w) = self.weather.clone() else {
                 ui.label(egui::RichText::new("天气加载中…").color(Color32::WHITE));
                 return;
@@ -2653,6 +2664,9 @@ impl App {
                 }
             });
         });
+        draw_edge_scrollbar(ui, content, content.min.y + 60.0,
+            scroll_out.state.offset.y, scroll_out.content_size.y,
+            scroll_out.inner_rect.height(), "weather");
     }
 
     fn page_resource(&mut self, ui: &mut egui::Ui, content: Rect) {
@@ -2732,7 +2746,7 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(list_area));
         style_child(&mut child, accent);
         let rows = self.proc_rows.clone();
-        egui::ScrollArea::vertical().id_salt("proc-list").show(&mut child, |ui| {
+        let scroll_out = egui::ScrollArea::vertical().id_salt("proc-list").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut child, |ui| {
             if rows.is_empty() {
                 ui.label(egui::RichText::new("正在统计进程占用…")
                     .color(Color32::from_rgb(0x8A, 0x94, 0xA6)).size(12.0));
@@ -2758,6 +2772,9 @@ impl App {
                 ui.add_space(4.0);
             }
         });
+        draw_edge_scrollbar(ui, content, content.min.y + 236.0,
+            scroll_out.state.offset.y, scroll_out.content_size.y,
+            scroll_out.inner_rect.height(), "proc");
         // 97: 真弹簧满帧（旧版 BackEase 按时间算但没 request_repaint，
         // 空闲 50ms 节流下只有 ~20fps）。弹簧积分+动画期每帧重绘，
         // 开/关都走同一弹簧，关到 p~0 才停画。
@@ -2830,7 +2847,7 @@ impl App {
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
         style_child(&mut child, accent);
         let mut changed = false;
-        egui::ScrollArea::vertical().id_salt("settings-scroll").show(&mut child, |ui| {
+        let scroll_out = egui::ScrollArea::vertical().id_salt("settings-scroll").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(&mut child, |ui| {
             ui.label(egui::RichText::new("设置").font(bold(17.0)).color(Color32::WHITE));
             let s = &mut self.s;
             section(ui, "外观");
@@ -3018,6 +3035,9 @@ impl App {
             ui.label(egui::RichText::new("Windows Decorator · 为大陆用户优化的灵动岛 + Dock（开发中）")
                 .size(11.0).color(Color32::from_rgba_unmultiplied(255,255,255,153)));
         });
+        draw_edge_scrollbar(ui, content, content.min.y + 60.0,
+            scroll_out.state.offset.y, scroll_out.content_size.y,
+            scroll_out.inner_rect.height(), "settings");
         if self.pending_album_recalc {
             self.pending_album_recalc = false;
             self.apply_album_raw();
@@ -3100,6 +3120,32 @@ fn slider_row_accent(ui: &mut egui::Ui, label: &str, value: &mut f32,
 }
 
 /// 子 UI 样式：圆角输入/按钮跟岛设计语言走（第 61 条无方框）
+/// 贴岛边缘的自绘滚动条：egui 自带条只能贴内容区右缘（内容区内缩岛边 18px，
+/// 条就悬在岛内 14px 处，Edward：太影响观感）。自绘细条距岛边 ~4px，
+/// 上下端避开圆角弧，悬停变宽变亮（动画），内容放得下时不画。
+fn draw_edge_scrollbar(ui: &egui::Ui, content: Rect, top: f32,
+                       offset_y: f32, content_h: f32, view_h: f32, id: &str) {
+    let max_off = content_h - view_h;
+    if max_off <= 1.0 { return; }
+    let cx = content.max.x + 12.5; // 岛右缘 ≈ content.max.x+18
+    let hover = ui.ctx().input(|i| i.pointer.hover_pos())
+        .map(|pp| pp.x > content.max.x + 2.0 && pp.y > top && pp.y < content.max.y)
+        .unwrap_or(false);
+    let t = ui.ctx().animate_value_with_time(
+        egui::Id::new(("edge-scroll", id)), if hover {1.0} else {0.0}, 0.18);
+    let w = 3.5 + 2.0 * t;
+    let alpha = (80.0 + 95.0 * t) as u8;
+    let track_top = top + 4.0;
+    let track_bot = content.max.y - 14.0; // 避开右下圆角弧，不压边不外露
+    let track_h = (track_bot - track_top).max(40.0);
+    let handle_h = (track_h * view_h / content_h).clamp(28.0, track_h);
+    let frac = (offset_y / max_off).clamp(0.0, 1.0);
+    let y = track_top + frac * (track_h - handle_h);
+    let rect = Rect::from_min_size(pos2(cx - w/2.0, y), vec2(w, handle_h));
+    ui.painter().rect_filled(rect, Rounding::same((w/2.0).ceil() as u8),
+        Color32::from_rgba_unmultiplied(255, 255, 255, alpha));
+}
+
 fn style_child(ui: &mut egui::Ui, accent: Color32) {
     // 滚动条岛风格细条：悬浮 3px、悬停 6px，不占布局不抢眼（C# 隐藏滚动条同理）
     let sc = &mut ui.style_mut().spacing.scroll;
