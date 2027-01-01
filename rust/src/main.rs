@@ -2124,46 +2124,15 @@ impl App {
             let r_out = 8.0*scale;
             let base_col = if mresp.hovered()||self.s.dnd { Color32::WHITE }
                 else { Color32::from_rgba_unmultiplied(255,255,255,153) };
-            // 月牙：大圆减偏心小圆。实心=填充月牙，空心=只描月牙轮廓，t 插值填充透明度
-            let cut_c = pos2(moon_c.x + r_out*0.45, moon_c.y - r_out*0.35);
-            let fill_a = (t.clamp(0.0,1.0)*255.0) as u8;
-            if fill_a > 0 {
-                // 逐行扫描填充月牙（圆内且切割圆外），圆角光滑无方角
-                let steps = 24;
-                for i in 0..steps {
-                    let y0 = moon_c.y - r_out + 2.0*r_out*(i as f32)/steps as f32;
-                    let y1 = moon_c.y - r_out + 2.0*r_out*((i+1) as f32)/steps as f32;
-                    let ym = (y0+y1)/2.0;
-                    let dy = ym-moon_c.y; if dy.abs()>=r_out {continue;}
-                    let half = (r_out*r_out-dy*dy).sqrt();
-                    let (mut x0, x1) = (moon_c.x-half, moon_c.x+half);
-                    let dcy = ym-cut_c.y; let r_cut = r_out*0.82;
-                    if dcy.abs()<r_cut { let ch=(r_cut*r_cut-dcy*dcy).sqrt();
-                        if cut_c.x-ch < x1 { x0 = x0.max(cut_c.x+ch.min(x1-cut_c.x)); }
-                        // 右侧被切：实际月牙在左，右界收到切割圆左缘
-                        let xr = (cut_c.x-ch).clamp(x0, x1);
-                        p.rect_filled(Rect::from_min_max(pos2(x0,y0),pos2(xr,y1)),0.0,
-                            Color32::from_rgba_unmultiplied(base_col.r(),base_col.g(),base_col.b(),fill_a));
-                    } else {
-                        p.rect_filled(Rect::from_min_max(pos2(x0,y0),pos2(x1,y1)),0.0,
-                            Color32::from_rgba_unmultiplied(base_col.r(),base_col.g(),base_col.b(),fill_a));
-                    }
-                }
-            }
-            // 空心轮廓：外圆弧+切割圆弧描边，t 越大越淡
-            let line_a = ((1.0-t.clamp(0.0,1.0))*base_col.a() as f32) as u8;
-            if line_a > 0 {
-                let lc = Color32::from_rgba_unmultiplied(base_col.r(),base_col.g(),base_col.b(),line_a);
-                let pts: Vec<Pos2> = (0..=40).map(|i|{let a=std::f32::consts::TAU*i as f32/40.0;
-                    pos2(moon_c.x+r_out*a.cos(), moon_c.y+r_out*a.sin())}).collect();
-                p.add(egui::Shape::line(pts, Stroke::new(1.6, lc)));
-                let r_cut=r_out*0.82;
-                let pts2: Vec<Pos2> = (0..=40).map(|i|{let a=std::f32::consts::TAU*i as f32/40.0;
-                    pos2(cut_c.x+r_cut*a.cos(), cut_c.y+r_cut*a.sin())}).collect();
-                // 只画切割圆在月亮内的弧段近似：整圆淡描会露外圈，故裁剪点
-                let pts2: Vec<Pos2> = pts2.into_iter().filter(|q| q.distance(moon_c) <= r_out+0.5).collect();
-                if pts2.len()>1 { p.add(egui::Shape::line(pts2, Stroke::new(1.6, lc))); }
-            }
+            // Phosphor moon：开=fill 实心，关=regular 空心，dnd_p 弹簧交叉淡入+缩放
+            let moon_rect = Rect::from_center_size(moon_c, vec2(19.0*scale, 19.0*scale));
+            let base_a = if mresp.hovered()||self.s.dnd {1.0} else {0.6};
+            ui.set_opacity(base_a * (1.0 - t.clamp(0.0,1.0)));
+            self.draw_tex(ui, moon_rect, "moon-regular", assets::ICON_MOON_REGULAR);
+            ui.set_opacity(base_a * t.clamp(0.0,1.0));
+            self.draw_tex(ui, moon_rect, "moon-fill", assets::ICON_MOON_FILL);
+            ui.set_opacity(1.0);
+            let _ = (r_out, base_col);
             if mresp.clicked() { self.s.dnd = !self.s.dnd; self.s.save(); ui.ctx().request_repaint(); }
         }
 
