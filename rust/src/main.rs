@@ -4,6 +4,7 @@
 mod assets;
 mod calendar;
 mod media;
+mod notify;
 mod settings;
 mod system;
 mod weather;
@@ -113,6 +114,8 @@ struct App {
     page_anim_at: Option<Instant>,
     page_dir: f32,
     mode_cache: Option<(system::DisplayMode, Instant)>,
+    notices: Vec<notify::Notice>,
+    notice_rx: Receiver<Vec<notify::Notice>>,
 }
 
 fn hex_color(hex: &str) -> Color32 {
@@ -411,6 +414,8 @@ impl App {
             page_anim_at: None,
             page_dir: 1.0,
             mode_cache: None,
+            notices: Vec::new(),
+            notice_rx: { let (tx,rx)=channel(); notify::start(tx); rx },
         }
     }
 
@@ -1109,6 +1114,7 @@ impl eframe::App for App {
         let p = self.spring_p.clamp(-0.08, 1.18); // 过冲夹紧（46 条）：放开峰顶不夹平，窗内仍容得下
         // 显示模式（第 29 条）：真全屏隐藏（热键召唤可覆盖），最大化紧凑胶囊。
         // 100ms 缓存（C# 150ms 定时器同理）：240Hz 下每帧 Win32 查询白吃帧预算
+        while let Ok(n)=self.notice_rx.try_recv(){ self.notices=n; }
         let mode = match self.mode_cache {
             Some((m, at)) if at.elapsed() < Duration::from_millis(100) => m,
             _ => {
@@ -1124,7 +1130,7 @@ impl eframe::App for App {
         // 高度中途变化不许拽跳正在跑的果冻；落稳后释放，下一动画重新捕获
         if animating {
             if self.anim_capsule_w.is_none() {
-                self.anim_capsule_w = Some(if compact { 150.0 } else { self.capsule_width(ctx) });
+                self.anim_capsule_w = Some(if compact { 110.0 } else { self.capsule_width(ctx) });
                 self.anim_exp_h = Some(if self.page == Page::Main { self.main_height() } else { DETAIL_H });
             }
         } else {
@@ -1132,7 +1138,7 @@ impl eframe::App for App {
             self.anim_exp_h = None;
         }
         let capsule_w = self.anim_capsule_w
-            .unwrap_or_else(|| if compact { 150.0 } else { self.capsule_width(ctx) });
+            .unwrap_or_else(|| if compact { 110.0 } else { self.capsule_width(ctx) });
         let exp_h = self.anim_exp_h
             .unwrap_or_else(|| if self.page == Page::Main { self.main_height() } else { DETAIL_H });
         // 胶囊宽度弹簧：歌词换行/预警/通知/天气变化改宽时平滑伸缩不跳变，
@@ -1168,15 +1174,16 @@ impl eframe::App for App {
         // 宽/高/圆角/顶距全部随弹簧 p（含过冲）插值，与 C# OnRenderingFrame 一致：
         // 顶距胶囊 12 → 大岛 8，展开时整岛微微上浮，果冻感一半来自这里
         let w = (capsule_w + (EXPANDED_W - capsule_w) * p).max(60.0);
-        let mut h = (CAPSULE_H + (exp_h - CAPSULE_H) * p).max(28.0);
+        let base_h = if compact { 30.0 } else { CAPSULE_H };
+        let mut h = (base_h + (exp_h - base_h) * p).max(28.0);
         // 88：收起态过冲不许矮过胶囊高，否则内容下半截被裁
-        if !self.expanded { h = h.max(CAPSULE_H); }
-        let top = 12.0 + (8.0 - 12.0) * p;
+        if !self.expanded && !compact { h = h.max(CAPSULE_H); }
+        let top = if compact { 8.0 } else { 12.0 + (8.0 - 12.0) * p };
         // 偏移夹紧不许出窗被裁（第 31/46 条）
         let max_off = ((view_w - w) / 2.0 - 4.0).max(0.0);
         let cx = view_w / 2.0 + self.s.island_offset_x.clamp(-max_off, max_off);
         let island = Rect::from_min_size(pos2(cx - w / 2.0, top), vec2(w, h));
-        let radius = (24.0 + (36.0 - 24.0) * p).max(0.0);
+        let radius = if compact { 15.0 } else { (24.0 + (36.0 - 24.0) * p).max(0.0) };
         // 全局光标（物理像素→窗口逻辑坐标）：穿透/悬停召唤/点岛外都靠它
         let ppp = ctx.pixels_per_point();
         let outer = ctx.input(|i| i.viewport().outer_rect);
@@ -1244,7 +1251,9 @@ impl eframe::App for App {
                     // 25/39：胶囊有预警时点击直达天气页并关闭预警。
                     // 必须在这里判——全局兜底先于 Area 点击处理展开，
                     // 旧版只在 Area 里关预警，展开后 !expanded 不成立，永远关不掉
-                    if self.warning_active().is_some() {
+                    if !self.active_notices().is_empty() {
+                        // 点通知区只跳转，不展开（图标点击在绘制层处理）
+                    } else if self.warning_active().is_some() {
                         self.dismiss_warning();
                         self.set_expanded(true);
                         self.goto_page(Page::Weather);
@@ -1307,7 +1316,7 @@ impl eframe::App for App {
                     painter.add(egui::Shape::mesh(mesh));
                 }
                 painter.rect_stroke(island, Rounding::same(radius.round() as u8),
-                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 64)), egui::StrokeKind::Inside);
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)), egui::StrokeKind::Inside);
 
                 let resp = ui.interact(island, egui::Id::new("island-body"),
                                        Sense::click_and_drag());
@@ -1419,6 +1428,15 @@ impl eframe::App for App {
                 if compact && self.power_notice.is_some() {
                     self.draw_power_notice_overlay(ui, island);
                 }
+                if self.expanded && !self.active_notices().is_empty() {
+                    let ns = self.active_notices();
+                    let w = 44.0 + ns.len() as f32 * 32.0 + 76.0;
+                    let pill = Rect::from_center_size(
+                        pos2(island.center().x, island.min.y + 24.0), vec2(w, 40.0));
+                    ui.painter().rect_filled(pill, Rounding::same(20),
+                        Color32::from_rgba_unmultiplied(0x1A,0x1A,0x20,235));
+                    self.draw_notices_row(ui, pill, &ns);
+                }
                 if !self.s.first_run_done && self.expanded {
                     self.draw_first_run(ui, island);
                 }
@@ -1429,8 +1447,48 @@ impl eframe::App for App {
 fn animating_check(p: f32, target: f32) -> bool { (p - target).abs() > 0.001 }
 
 impl App {
+    fn active_notices(&self) -> Vec<notify::Notice> {
+        if !self.s.notify_enabled { return Vec::new(); }
+        self.notices.iter().copied().filter(|n| match n.kind {
+            notify::Kind::Qq => self.s.notify_qq,
+            notify::Kind::Wechat => self.s.notify_wechat,
+            notify::Kind::WxWork => self.s.notify_wxwork,
+            notify::Kind::Dingtalk => self.s.notify_dingtalk,
+            notify::Kind::Outlook => self.s.notify_outlook,
+        }).collect()
+    }
+    /// 左边排图标，右边「· 新消息」；图标等比缩放完整显示不截断，点图标跳转
+    fn draw_notices_row(&mut self, ui: &mut egui::Ui, island: Rect, ns: &[notify::Notice]) {
+        let p = ui.painter().clone();
+        let cy = island.center().y;
+        let size = (island.height() - 14.0).clamp(18.0, 30.0);
+        let mut x = island.min.x + 16.0;
+        for n in ns {
+            let rect = Rect::from_center_size(pos2(x + size/2.0, cy), vec2(size, size));
+            let (key, b64) = match n.kind {
+                notify::Kind::Qq => ("notify-qq", assets::ICON_NOTIFY_QQ),
+                notify::Kind::Wechat => ("notify-wechat", assets::ICON_NOTIFY_WECHAT),
+                notify::Kind::WxWork => ("notify-wxwork", assets::ICON_NOTIFY_WXWORK),
+                notify::Kind::Dingtalk => ("notify-dingtalk", assets::ICON_NOTIFY_DINGTALK),
+                notify::Kind::Outlook => ("notify-outlook", assets::ICON_NOTIFY_OUTLOOK),
+            };
+            self.draw_tex(ui, rect, key, b64);
+            let resp = ui.interact(rect.expand(3.0), egui::Id::new(key), Sense::click());
+            if resp.hovered() {
+                p.rect_stroke(rect.expand(2.0), Rounding::same(8),
+                    Stroke::new(1.5, Color32::from_rgba_unmultiplied(255,255,255,120)),
+                    egui::StrokeKind::Outside);
+            }
+            if resp.clicked() { notify::activate(n.hwnd); }
+            x += size + 6.0;
+        }
+        p.text(pos2(x + 2.0, cy), Align2::LEFT_CENTER, "· 新消息",
+               bold(14.0), Color32::WHITE);
+    }
     /// 最大化紧凑胶囊（第 29 条）：天气图标 + 时间
     fn draw_compact(&mut self, ui: &mut egui::Ui, island: Rect) {
+        let ns = self.active_notices();
+        if !ns.is_empty() { self.draw_notices_row(ui, island, &ns); return; }
         let p = ui.painter().clone();
         let d = calendar::now_local();
         let night = d.hour >= 19 || d.hour < 6;
@@ -1438,10 +1496,10 @@ impl App {
             let kind = weather_kind(wx.code, night);
             if let Some(b64) = assets::weather_icon(kind) {
                 self.draw_tex(ui, Rect::from_center_size(
-                    pos2(island.min.x + 30.0, island.center().y), vec2(24.0, 24.0)), kind, b64);
+                    pos2(island.min.x + 22.0, island.center().y), vec2(20.0, 20.0)), kind, b64);
             }
         }
-        p.text(pos2(island.center().x + 16.0, island.center().y), Align2::CENTER_CENTER,
+        p.text(pos2(island.center().x + 14.0, island.center().y), Align2::CENTER_CENTER,
                format!("{:02}:{:02}", d.hour, d.minute),
                digits(15.0), Color32::WHITE);
     }
@@ -1450,6 +1508,10 @@ impl App {
         let p = ctx.layer_painter(egui::LayerId::background());
         let d = calendar::now_local();
         let clock = format!("{:02}:{:02}", d.hour, d.minute);
+        let ns = self.active_notices();
+        if !ns.is_empty() {
+            return (44.0 + ns.len() as f32 * 32.0 + text_w(&p, "· 新消息", bold(14.0))).clamp(210.0, 520.0);
+        }
         let mut w = 36.0 + text_w(&p, &clock, digits(15.0));
         if let Some(warn) = self.warning_active() {
             if self.s.warning_top_priority || !self.media.playing {
@@ -1505,6 +1567,12 @@ impl App {
         let cy = island.center().y;
         let accent = self.accent();
 
+        // 优先级：消息通知 > 一切
+        let ns = self.active_notices();
+        if !ns.is_empty() {
+            self.draw_notices_row(ui, island, &ns);
+            return;
+        }
         // 优先级：预警 > 电源通知 > 歌词 > 天气/时间（第 1/44/82 条）
         if let Some(warn) = self.warning_active() {
             if self.s.warning_top_priority || !self.media.playing {
@@ -2653,6 +2721,15 @@ impl App {
                 });
             }
 
+            section(ui, "消息通知");
+            changed |= toggle_row(ui, "消息通知总开关", accent, &mut s.notify_enabled);
+            if s.notify_enabled {
+                changed |= toggle_row(ui, "QQ 新消息", accent, &mut s.notify_qq);
+                changed |= toggle_row(ui, "微信新消息", accent, &mut s.notify_wechat);
+                changed |= toggle_row(ui, "企业微信新消息", accent, &mut s.notify_wxwork);
+                changed |= toggle_row(ui, "钉钉新消息", accent, &mut s.notify_dingtalk);
+                changed |= toggle_row(ui, "Outlook 新邮件", accent, &mut s.notify_outlook);
+            }
             section(ui, "逻辑规则（自定义）");
             changed |= toggle_row(ui, "快捷键呼出可覆盖全屏自动隐藏", accent, &mut s.hotkey_overrides_fullscreen);
             changed |= toggle_row(ui, "天气预警优先于歌词显示", accent, &mut s.warning_top_priority);

@@ -36,7 +36,10 @@ pub struct Settings {
     pub hotkey_mods: u32,             // MOD_ALT=1 CTRL=2 SHIFT=4 WIN=8（第 55 条）
     pub hotkey_vk: u32,               // 虚拟键码，默认空格 0x20
     pub autostart: bool,
-    pub selected_music_app: String,   // 多音乐选择器锁定目标（第 4/44 条），空=自动
+    pub selected_music_app: String,
+    pub notify_enabled: bool,
+    pub notify_qq: bool, pub notify_wechat: bool, pub notify_wxwork: bool,
+    pub notify_dingtalk: bool, pub notify_outlook: bool,   // 多音乐选择器锁定目标（第 4/44 条），空=自动
 }
 
 impl Default for Settings {
@@ -73,6 +76,9 @@ impl Default for Settings {
             hotkey_vk: 0x20,
             autostart: false,
             selected_music_app: String::new(),
+            notify_enabled: true,
+            notify_qq: true, notify_wechat: true, notify_wxwork: true,
+            notify_dingtalk: true, notify_outlook: true,
         }
     }
 }
