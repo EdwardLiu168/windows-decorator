@@ -172,7 +172,7 @@ mod imp {
             "weixin.exe"|"wechat.exe"=>Some(Kind::Wechat),
             "wxwork.exe"=>Some(Kind::WxWork),
             "dingtalk.exe"|"dingtalkapp.exe"=>Some(Kind::Dingtalk),
-            "outlook.exe"|"olk.exe"=>Some(Kind::Outlook),
+            "outlook.exe"|"olk.exe"|"hxoutlook.exe"|"hxmail.exe"=>Some(Kind::Outlook),
             _=>None,
         }
     }
@@ -220,10 +220,12 @@ mod imp {
                     if let Some(k)=kind_of(h){
                         let mut buf=[0u16;512];
                         let n=GetWindowTextW(h,&mut buf);
-                        if n>0{ let title=String::from_utf16_lossy(&buf[..n as usize]);
+                        { let title=if n>0{String::from_utf16_lossy(&buf[..n as usize])}else{String::new()};
                             let unread=title.contains("条新消息")||title.contains("new message")
+                                ||title.contains("未读")||title.to_lowercase().contains("unread")
                                 ||(title.starts_with('(')&&title.contains(')'));
-                            // 闪烁轮询兜底：ShellHook 漏 FLASH 时靠 WS_FLASHING(0x3) 抓
+                            // 闪烁轮询兜底：不依赖标题（Outlook/QQ 闪烁窗标题常为空，
+                            // 旧版 n>0 门槛把闪烁检测一起挡掉）
                             let mut wi=WINDOWINFO{cbSize:std::mem::size_of::<WINDOWINFO>() as u32,..Default::default()};
                             let flashing=GetWindowInfo(h,&mut wi).is_ok()
                                 && wi.dwWindowStatus & 0x0002 != 0;
