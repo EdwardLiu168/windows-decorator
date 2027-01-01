@@ -34,7 +34,7 @@ pub fn now_local() -> DateTime {
     }
 }
 
-fn civil_from_days(z: i64) -> (i32, u32, u32) {
+pub fn civil_from_days(z: i64) -> (i32, u32, u32) {
     let z = z + 719468;
     let era = z.div_euclid(146097);
     let doe = z.rem_euclid(146097);
@@ -47,7 +47,7 @@ fn civil_from_days(z: i64) -> (i32, u32, u32) {
     ((y + if m <= 2 { 1 } else { 0 }) as i32, m as u32, d as u32)
 }
 
-fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
+pub fn days_from_civil(y: i32, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y } as i64;
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400);
@@ -143,6 +143,38 @@ pub fn lunar_text(dt: &DateTime) -> String {
                 _ => "三十".into(),
             };
             format!("{}{}{}", if leap { "闰" } else { "" }, LUNAR_MONTHS[(m - 1) as usize], day)
+        }
+        None => String::new(),
+    }
+}
+
+pub fn days_in_month(y: i32, m: u32) -> u32 {
+    let (ny, nm) = if m == 12 { (y + 1, 1) } else { (y, m + 1) };
+    (days_from_civil(ny, nm, 1) - days_from_civil(y, m, 1)) as u32
+}
+/// 0=星期日
+pub fn weekday_of(y: i32, m: u32, d: u32) -> usize {
+    ((days_from_civil(y, m, d) + 4).rem_euclid(7)) as usize
+}
+pub fn lunar_ymd(y: i32, m: u32, d: u32) -> String {
+    lunar_text(&DateTime { year: y, month: m, day: d, hour: 0, minute: 0, second: 0, weekday: 0 })
+}
+/// 日历格小字：节日优先，其次农历初一显月份、其余显农历日
+pub fn cell_sub(y: i32, m: u32, d: u32) -> String {
+    let dt = DateTime { year: y, month: m, day: d, hour: 0, minute: 0, second: 0, weekday: 0 };
+    let fest = festival_text(&dt);
+    if !fest.is_empty() { return fest.split(" · ").next().unwrap_or("").into(); }
+    match lunar(&dt) {
+        Some((lm, 1, leap)) => format!("{}{}", if leap { "闰" } else { "" }, LUNAR_MONTHS[(lm - 1) as usize]),
+        Some((_, ld, _)) => {
+            let ones = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"];
+            match ld {
+                1..=10 => format!("初{}", ones[ld as usize]),
+                11..=19 => format!("十{}", ones[(ld - 10) as usize]),
+                20 => "二十".into(),
+                21..=29 => format!("廿{}", ones[(ld - 20) as usize]),
+                _ => "三十".into(),
+            }
         }
         None => String::new(),
     }

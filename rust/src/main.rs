@@ -22,7 +22,7 @@ const DETAIL_H: f32 = 432.0;   // C# DetailHeight
 const CAPSULE_H: f32 = 48.0;   // 第 88 条后胶囊高 48
 
 #[derive(PartialEq, Clone, Copy)]
-enum Page { Main, Weather, Resource, Settings }
+enum Page { Main, Weather, Resource, Settings, Calendar }
 
 struct App {
     s: Settings,
@@ -129,6 +129,9 @@ struct App {
     batt_p: f32, batt_v: f32, batt_last: Option<Instant>, batt_init: bool,
     ime_native: Option<bool>, ime_show_until: Option<Instant>, ime_p: f32, ime_v: f32, ime_poll_at: Option<Instant>,
     notice_rx: Receiver<Vec<notify::Notice>>,
+    cal_year: i32, cal_month: u32, cal_sel: (i32, u32, u32),
+    cal_anim_at: Option<Instant>, cal_dir: f32,
+    todo_input: String, todo_time_input: String, todo_check_at: Option<Instant>,
 }
 
 fn hex_color(hex: &str) -> Color32 {
@@ -458,6 +461,10 @@ impl App {
             mode_cache: None,
             notices: Vec::new(), last_notices: Vec::new(), notice_icon_rects: Vec::new(), notice_anim: Default::default(), notice_anim_at: None, notice_empty_since: None, mem_log_at: None, dnd_p: 0.0, dnd_v: 0.0, dnd_last: None, batt_p: 0.0, batt_v: 0.0, batt_last: None, batt_init: false, ime_native: None, ime_show_until: None, ime_p: 0.0, ime_v: 0.0, ime_poll_at: None,
             notice_rx: { let (tx,rx)=channel(); notify::start(tx); rx },
+            cal_year: calendar::now_local().year, cal_month: calendar::now_local().month,
+            cal_sel: { let d = calendar::now_local(); (d.year, d.month, d.day) },
+            cal_anim_at: None, cal_dir: 1.0,
+            todo_input: String::new(), todo_time_input: String::new(), todo_check_at: None,
         }
     }
 
@@ -1097,8 +1104,38 @@ impl eframe::App for App {
             }
             self.power_ac = Some(ac);
         }
-        if self.power_notice.as_ref().map(|(_, t)| t.elapsed() > Duration::from_millis(3500)).unwrap_or(false) {
+        if self.power_notice.as_ref().map(|(n, t)| {
+            let dur = if n.starts_with("待办") { 6500 } else { 3500 };
+            t.elapsed() > Duration::from_millis(dur)
+        }).unwrap_or(false) {
             self.power_notice = None;
+        }
+        // 待办提醒：到点胶囊弹出（只判本地时间，不联网）
+        if self.todo_check_at.map(|t| t.elapsed() > Duration::from_secs(1)).unwrap_or(true) {
+            self.todo_check_at = Some(Instant::now());
+            let d = calendar::now_local();
+            let today = format!("{}-{}-{}", d.year, d.month, d.day);
+            let mut fire: Option<String> = None;
+            let now_min = d.hour * 60 + d.minute;
+            for t in self.s.todos.iter_mut() {
+                let due = t.time.split(':').collect::<Vec<_>>();
+                let due_min = if due.len() == 2 {
+                    due[0].parse::<u32>().unwrap_or(99) * 60 + due[1].parse::<u32>().unwrap_or(99)
+                } else { u32::MAX };
+                if self.s.todo_remind_enabled && !t.done && !t.reminded && t.date == today
+                    && !t.time.is_empty()
+                    && due_min.saturating_sub(self.s.todo_remind_lead) <= now_min
+                    && now_min <= due_min + 5 {
+                    t.reminded = true;
+                    fire = Some(t.text.clone());
+                    break;
+                }
+            }
+            if let Some(text) = fire {
+                self.s.save();
+                self.power_notice = Some((format!("待办 · {text}"), Instant::now()));
+                ctx.request_repaint();
+            }
         }
 
         // 专辑封面色（第 10/41/73 条）：解码成功才消费 hash（旧版先更新 hash，
@@ -1893,7 +1930,8 @@ impl App {
             let x = t / 0.35;
             1.0 + 0.12 * (x * std::f32::consts::PI).sin() * (1.0 - x)
         } else { 1.0 };
-        let alpha = (t / 0.25).clamp(0.0, 1.0) * if t > 3.2 { ((3.5 - t) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
+        let dur = if notice.starts_with("待办") { 6.5 } else { 3.5 };
+        let alpha = (t / 0.25).clamp(0.0, 1.0) * if t > dur - 0.3 { ((dur - t) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
         let tw = text_w(&p, &notice, font(14.0));
         let w = (tw + 64.0) * pop;
         let rect = Rect::from_center_size(
@@ -1903,9 +1941,14 @@ impl App {
         p.rect_stroke(rect, Rounding::same(18),
                       Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, (64.0 * alpha) as u8)),
                       egui::StrokeKind::Inside);
-        let ac = self.power_ac.unwrap_or(false);
-        let pct = self.power_cached().map(|(_, v)| v).unwrap_or(0);
-        self.draw_battery_tex(ui, pos2(rect.min.x + 22.0, rect.center().y), 24.0, ac, pct);
+        if notice.starts_with("待办") {
+            draw_calendar_icon(&p, pos2(rect.min.x + 22.0, rect.center().y), 18.0,
+                               Color32::WHITE, self.accent());
+        } else {
+            let ac = self.power_ac.unwrap_or(false);
+            let pct = self.power_cached().map(|(_, v)| v).unwrap_or(0);
+            self.draw_battery_tex(ui, pos2(rect.min.x + 22.0, rect.center().y), 24.0, ac, pct);
+        }
         p.text(pos2(rect.min.x + 40.0, rect.center().y), Align2::LEFT_CENTER, &notice,
                font(14.0), Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * alpha) as u8));
     }
@@ -1947,13 +1990,19 @@ impl App {
             let t = at.elapsed().as_secs_f32();
             let fin = (t / 0.28).clamp(0.0, 1.0);
             let ease = 1.0 - (1.0 - fin).powi(3);
-            let fout = if t > 3.2 { ((3.5 - t) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
+            let dur = if notice.starts_with("待办") { 6.5 } else { 3.5 };
+            let fout = if t > dur - 0.3 { ((dur - t) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
             let slide = -14.0 * (1.0 - ease);
             let pop = 1.0 + 0.18 * (fin * std::f32::consts::PI).sin() * (1.0 - fin);
             ui.set_opacity(base_alpha * ease * fout);
-            let ac = self.power_ac.unwrap_or(false);
-            let pct = self.power_cached().map(|(_, v)| v).unwrap_or(0);
-            self.draw_battery_tex(ui, pos2(island.min.x + 31.0 + slide, cy), 26.0 * pop, ac, pct);
+            if notice.starts_with("待办") {
+                draw_calendar_icon(&p, pos2(island.min.x + 31.0 + slide, cy), 20.0 * pop,
+                                   Color32::WHITE, accent);
+            } else {
+                let ac = self.power_ac.unwrap_or(false);
+                let pct = self.power_cached().map(|(_, v)| v).unwrap_or(0);
+                self.draw_battery_tex(ui, pos2(island.min.x + 31.0 + slide, cy), 26.0 * pop, ac, pct);
+            }
             p.text(pos2(island.min.x + 52.0 + slide, cy), Align2::LEFT_CENTER, &notice,
                    font(14.0), Color32::WHITE);
             p.text(pos2(island.max.x - 20.0, cy), Align2::RIGHT_CENTER,
@@ -2104,6 +2153,7 @@ impl App {
             Page::Weather => self.page_weather(ui, content, time),
             Page::Resource => self.page_resource(ui, content),
             Page::Settings => self.page_settings(ui, content),
+            Page::Calendar => self.page_calendar(ui, content, time),
         }
         ui.set_opacity(base_alpha);
     }
@@ -2426,7 +2476,29 @@ impl App {
         } else {
             auto_greeting(&calendar::now_local(), self.weather.as_ref())
         };
-        p.text(pos2(content.min.x + 6.0, y + 14.0), Align2::LEFT_CENTER, greeting,
+        // 底部功能行（从左往右）：首个日历，左下角；问候右移让位
+        {
+            let cal_c = pos2(content.min.x + 20.0, content.max.y - 20.0);
+            let r = Rect::from_center_size(cal_c, vec2(32.0, 32.0));
+            let resp = ui.interact(r, egui::Id::new("cal_icon"), Sense::click());
+            let hover = resp.hovered();
+            let sc = if hover { 1.12 } else { 1.0 };
+            if hover { ui.ctx().request_repaint(); }
+            let col = if hover { Color32::WHITE } else { Color32::from_rgba_unmultiplied(255,255,255,180) };
+            draw_calendar_icon(&p, cal_c, 19.0 * sc, col, accent);
+            // 今日有未完成待办：小红点
+            let today = { let d = calendar::now_local(); format!("{}-{}-{}", d.year, d.month, d.day) };
+            if self.s.todos.iter().any(|t| t.date == today && !t.done) {
+                p.circle_filled(cal_c + vec2(9.0, -9.0), 3.5, Color32::from_rgb(0xF8, 0x71, 0x71));
+            }
+            if resp.clicked() {
+                let d = calendar::now_local();
+                self.cal_year = d.year; self.cal_month = d.month;
+                self.cal_sel = (d.year, d.month, d.day);
+                self.goto_page(Page::Calendar);
+            }
+        }
+        p.text(pos2(content.min.x + 44.0, y + 14.0), Align2::LEFT_CENTER, greeting,
                font(12.0), accent);
 
         // 设置齿轮只在大岛主页右下（第 24 条过渡不与音符重叠：展开态才画）
@@ -2473,6 +2545,256 @@ impl App {
 
 
         self.update_resources();
+    }
+
+
+    /// 日历页：左待办右日历，全岛显示；风格同岛（圆角/强调色/弹簧页动画）
+    fn page_calendar(&mut self, ui: &mut egui::Ui, content: Rect, time: f64) {
+        self.top_bar(ui, content, time, true);
+        let accent = self.accent();
+        let p = ui.painter().clone();
+        let today = calendar::now_local();
+        let (sy, sm, sd) = self.cal_sel;
+        let sel_date = format!("{sy}-{sm}-{sd}");
+        let muted = Color32::from_rgba_unmultiplied(255, 255, 255, 153);
+        let card = Color32::from_rgba_unmultiplied(255, 255, 255, 22);
+
+        // ---------- 左：待办 ----------
+        let left = Rect::from_min_max(pos2(content.min.x + 4.0, content.min.y + 56.0),
+                                      pos2(content.min.x + 196.0, content.max.y - 4.0));
+        p.rect_filled(left, Rounding::same(16), card);
+        let lx = left.min.x + 14.0;
+        p.text(pos2(lx, left.min.y + 20.0), Align2::LEFT_CENTER,
+               format!("{sm}月{sd}日 {}", calendar::WEEK[calendar::weekday_of(sy, sm, sd)]),
+               bold(15.0), Color32::WHITE);
+        let sub = {
+            let fest = calendar::festival_text(&calendar::DateTime{
+                year: sy, month: sm, day: sd, hour: 0, minute: 0, second: 0, weekday: 0});
+            if fest.is_empty() { format!("农历{}", calendar::lunar_ymd(sy, sm, sd)) }
+            else { format!("农历{} · {fest}", calendar::lunar_ymd(sy, sm, sd)) }
+        };
+        p.text(pos2(lx, left.min.y + 40.0), Align2::LEFT_CENTER, sub, font(11.0), muted);
+
+        // 待办列表（选中日）
+        let mut idxs: Vec<usize> = self.s.todos.iter().enumerate()
+            .filter(|(_, t)| t.date == sel_date).map(|(i, _)| i).collect();
+        idxs.sort_by_key(|&i| (self.s.todos[i].done, self.s.todos[i].time.clone()));
+        let list_top = left.min.y + 58.0;
+        let list_bot = left.max.y - 92.0;
+        if idxs.is_empty() {
+            p.text(pos2(left.center().x, (list_top + list_bot) / 2.0), Align2::CENTER_CENTER,
+                   "这天还没有待办", font(12.0), muted);
+        }
+        let mut changed = false;
+        let mut delete: Option<usize> = None;
+        for (row, &i) in idxs.iter().enumerate() {
+            let y = list_top + row as f32 * 34.0;
+            if y + 30.0 > list_bot { break; }
+            let r = Rect::from_min_max(pos2(left.min.x + 8.0, y), pos2(left.max.x - 8.0, y + 30.0));
+            let resp = ui.interact(r, egui::Id::new(("todo_row", i)), Sense::click());
+            if resp.hovered() {
+                p.rect_filled(r, Rounding::same(10),
+                              Color32::from_rgba_unmultiplied(255, 255, 255, 26));
+            }
+            let done = self.s.todos[i].done;
+            // 勾选圆：完成=强调色实心+白勾，未完成=空心圈
+            let cc = pos2(r.min.x + 13.0, r.center().y);
+            if done {
+                p.circle_filled(cc, 8.0, accent);
+                p.line_segment([cc + vec2(-3.5, 0.0), cc + vec2(-1.0, 2.8)],
+                               Stroke::new(1.8, Color32::WHITE));
+                p.line_segment([cc + vec2(-1.0, 2.8), cc + vec2(3.8, -2.8)],
+                               Stroke::new(1.8, Color32::WHITE));
+            } else {
+                p.circle_stroke(cc, 8.0, Stroke::new(1.6, muted));
+            }
+            let text_col = if done { muted } else { Color32::WHITE };
+            let label = if self.s.todos[i].time.is_empty() {
+                self.s.todos[i].text.clone()
+            } else {
+                format!("{} {}", self.s.todos[i].time, self.s.todos[i].text)
+            };
+            let clip = Rect::from_min_max(pos2(r.min.x + 28.0, r.min.y),
+                                          pos2(r.max.x - 24.0, r.max.y));
+            p.with_clip_rect(clip).text(pos2(r.min.x + 28.0, r.center().y),
+                Align2::LEFT_CENTER, &label, font(12.5), text_col);
+            if done {
+                let tw = text_w(&p, &label, font(12.5)).min(clip.width());
+                p.line_segment([pos2(r.min.x + 28.0, r.center().y),
+                                pos2(r.min.x + 28.0 + tw, r.center().y)],
+                               Stroke::new(1.2, muted));
+            }
+            // 删除 ×（悬停显）
+            let del_r = Rect::from_center_size(pos2(r.max.x - 12.0, r.center().y), vec2(20.0, 20.0));
+            let dresp = ui.interact(del_r, egui::Id::new(("todo_del", i)), Sense::click());
+            if resp.hovered() || dresp.hovered() {
+                p.text(del_r.center(), Align2::CENTER_CENTER, "×", font(15.0),
+                       if dresp.hovered() { Color32::WHITE } else { muted });
+            }
+            if dresp.clicked() { delete = Some(i); }
+            else if resp.clicked() {
+                self.s.todos[i].done = !done;
+                if !self.s.todos[i].done { self.s.todos[i].reminded = false; }
+                changed = true;
+            }
+        }
+        if let Some(i) = delete { self.s.todos.remove(i); changed = true; }
+
+        // 添加区：圆角输入（无方框）+ 时间 + 添加按钮
+        let area = Rect::from_min_max(pos2(left.min.x + 10.0, left.max.y - 86.0),
+                                      pos2(left.max.x - 10.0, left.max.y - 10.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+        style_child(&mut child, accent);
+        let r1 = child.add(egui::TextEdit::singleline(&mut self.todo_input)
+            .hint_text("添加待办…").desired_width(area.width()));
+        child.add_space(6.0);
+        child.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.todo_time_input)
+                .hint_text("09:30").desired_width(64.0));
+            ui.label(egui::RichText::new("提醒").size(11.0).color(muted));
+            let add = ui.add(egui::Button::new(
+                egui::RichText::new("添加").color(Color32::WHITE))
+                .fill(with_alpha(accent, 0.85)).rounding(Rounding::same(12)));
+            let enter = r1.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if (add.clicked() || enter) && !self.todo_input.trim().is_empty() {
+                let tm = self.todo_time_input.trim().to_string();
+                let tm = if valid_hm(&tm) { tm } else { String::new() };
+                self.s.todos.push(settings::Todo {
+                    text: self.todo_input.trim().to_string(),
+                    date: sel_date.clone(), time: tm, done: false, reminded: false,
+                });
+                self.todo_input.clear();
+                changed = true;
+            }
+        });
+        if changed { self.s.save(); }
+
+        // ---------- 右：日历 ----------
+        let right = Rect::from_min_max(pos2(content.min.x + 208.0, content.min.y + 56.0),
+                                       pos2(content.max.x - 4.0, content.max.y - 4.0));
+        p.rect_filled(right, Rounding::same(16), card);
+        // 月份标题 + 上/下月 + 回今天
+        let hy = right.min.y + 22.0;
+        p.text(pos2(right.min.x + 16.0, hy), Align2::LEFT_CENTER,
+               format!("{}年{}月", self.cal_year, self.cal_month), bold(16.0), Color32::WHITE);
+        for (k, (label, dx)) in [("‹", -1i32), ("›", 1)].iter().enumerate() {
+            let c = pos2(right.max.x - 58.0 + k as f32 * 34.0, hy);
+            let r = Rect::from_center_size(c, vec2(30.0, 30.0));
+            let resp = ui.interact(r, egui::Id::new(("cal_nav", k)), Sense::click());
+            if resp.hovered() {
+                p.circle_filled(c, 14.0, Color32::from_rgba_unmultiplied(255,255,255,36));
+            }
+            p.text(c, Align2::CENTER_CENTER, *label, font(18.0),
+                   if resp.hovered() { Color32::WHITE } else { muted });
+            if resp.clicked() {
+                let mut m = self.cal_month as i32 + dx;
+                if m < 1 { m = 12; self.cal_year -= 1; }
+                if m > 12 { m = 1; self.cal_year += 1; }
+                self.cal_month = m as u32;
+                self.cal_dir = *dx as f32;
+                self.cal_anim_at = Some(Instant::now());
+            }
+        }
+        if self.cal_year != today.year || self.cal_month != today.month {
+            let r = Rect::from_center_size(pos2(right.max.x - 96.0, hy), vec2(40.0, 26.0));
+            let resp = ui.interact(r, egui::Id::new("cal_today"), Sense::click());
+            p.rect_filled(r, Rounding::same(13),
+                          if resp.hovered() { with_alpha(accent, 0.5) }
+                          else { Color32::from_rgba_unmultiplied(255,255,255,30) });
+            p.text(r.center(), Align2::CENTER_CENTER, "今天", font(11.5), Color32::WHITE);
+            if resp.clicked() {
+                self.cal_dir = if (today.year, today.month) > (self.cal_year, self.cal_month) { 1.0 } else { -1.0 };
+                self.cal_year = today.year; self.cal_month = today.month;
+                self.cal_sel = (today.year, today.month, today.day);
+                self.cal_anim_at = Some(Instant::now());
+            }
+        }
+        // 星期头（周一起始可自定义）
+        let grid_x = right.min.x + 12.0;
+        let cell_w = (right.width() - 24.0) / 7.0;
+        let head_y = right.min.y + 50.0;
+        let names: [&str; 7] = if self.s.cal_week_monday {
+            ["一","二","三","四","五","六","日"]
+        } else { ["日","一","二","三","四","五","六"] };
+        for (i, n) in names.iter().enumerate() {
+            let weekend = if self.s.cal_week_monday { i >= 5 } else { i == 0 || i == 6 };
+            p.text(pos2(grid_x + cell_w * (i as f32 + 0.5), head_y), Align2::CENTER_CENTER,
+                   *n, font(11.0),
+                   if weekend { with_alpha(accent, 0.9) } else { muted });
+        }
+        // 日期格：切月横滑淡入
+        let (mut slide, mut alpha) = (0.0f32, 1.0f32);
+        if let Some(at) = self.cal_anim_at {
+            let t = (at.elapsed().as_secs_f32() / 0.28).clamp(0.0, 1.0);
+            if t >= 1.0 { self.cal_anim_at = None; }
+            let ease = 1.0 - (1.0 - t).powi(3);
+            slide = self.cal_dir * 26.0 * (1.0 - ease);
+            alpha = 0.25 + 0.75 * ease;
+            ui.ctx().request_repaint();
+        }
+        ui.set_opacity(alpha);
+        let first_wd = calendar::weekday_of(self.cal_year, self.cal_month, 1);
+        let lead = if self.s.cal_week_monday { (first_wd + 6) % 7 } else { first_wd };
+        let dim = calendar::days_in_month(self.cal_year, self.cal_month);
+        let (py, pm) = if self.cal_month == 1 { (self.cal_year - 1, 12) } else { (self.cal_year, self.cal_month - 1) };
+        let pdim = calendar::days_in_month(py, pm);
+        let grid_y = right.min.y + 66.0;
+        let cell_h = (right.max.y - 10.0 - grid_y) / 6.0;
+        for cell in 0..42u32 {
+            let (cy, cm, cd, in_month) = if cell < lead as u32 {
+                (py, pm, pdim - lead as u32 + cell + 1, false)
+            } else if cell < lead as u32 + dim {
+                (self.cal_year, self.cal_month, cell - lead as u32 + 1, true)
+            } else {
+                let (ny, nm) = if self.cal_month == 12 { (self.cal_year + 1, 1) } else { (self.cal_year, self.cal_month + 1) };
+                (ny, nm, cell - lead as u32 - dim + 1, false)
+            };
+            let col = (cell % 7) as f32;
+            let row = (cell / 7) as f32;
+            let c = pos2(grid_x + cell_w * (col + 0.5) + slide, grid_y + cell_h * (row + 0.5));
+            let r = Rect::from_center_size(c, vec2(cell_w - 4.0, cell_h - 4.0));
+            let resp = ui.interact(r, egui::Id::new(("cal_cell", cell)), Sense::click());
+            let is_today = (cy, cm, cd) == (today.year, today.month, today.day);
+            let is_sel = (cy, cm, cd) == self.cal_sel;
+            if is_sel {
+                p.rect_filled(r, Rounding::same(12), with_alpha(accent, 0.85));
+            } else if is_today {
+                p.rect_stroke(r, Rounding::same(12), Stroke::new(1.4, accent),
+                              egui::StrokeKind::Inside);
+            } else if resp.hovered() {
+                p.rect_filled(r, Rounding::same(12),
+                              Color32::from_rgba_unmultiplied(255,255,255,28));
+            }
+            let day_col = if is_sel { Color32::WHITE }
+                else if !in_month { Color32::from_rgba_unmultiplied(255,255,255,70) }
+                else if is_today { accent } else { Color32::WHITE };
+            p.text(pos2(c.x, c.y - 7.0), Align2::CENTER_CENTER, format!("{cd}"),
+                   if is_today || is_sel { bold(14.0) } else { font(14.0) }, day_col);
+            if self.s.cal_show_lunar {
+                let sub = calendar::cell_sub(cy, cm, cd);
+                if !sub.is_empty() {
+                    p.text(pos2(c.x, c.y + 9.0), Align2::CENTER_CENTER, sub, font(8.5),
+                           if is_sel { Color32::from_rgba_unmultiplied(255,255,255,220) }
+                           else if in_month { muted }
+                           else { Color32::from_rgba_unmultiplied(255,255,255,55) });
+                }
+            }
+            // 待办小点
+            let date = format!("{cy}-{cm}-{cd}");
+            if self.s.todos.iter().any(|t| t.date == date && !t.done) {
+                p.circle_filled(pos2(c.x, r.max.y - 4.0), 2.2,
+                                if is_sel { Color32::WHITE } else { accent });
+            }
+            if resp.clicked() {
+                self.cal_sel = (cy, cm, cd);
+                if !in_month {
+                    self.cal_dir = if (cy, cm) > (self.cal_year, self.cal_month) { 1.0 } else { -1.0 };
+                    self.cal_year = cy; self.cal_month = cm;
+                    self.cal_anim_at = Some(Instant::now());
+                }
+            }
+        }
+        ui.set_opacity(1.0);
     }
 
     fn update_resources(&mut self) {
@@ -2594,6 +2916,31 @@ fn draw_battery(p: &egui::Painter, center: Pos2, size: f32, charging: bool, pct:
         let _ = accent;
         ring(top, top + std::f32::consts::TAU * pct as f32 / 100.0, col, 3.2);
         p.text(center, Align2::CENTER_CENTER, format!("{pct}"), bold(size * 0.36), Color32::WHITE);
+    }
+}
+
+
+fn valid_hm(s: &str) -> bool {
+    let mut it = s.split(':');
+    let (Some(h), Some(m), None) = (it.next(), it.next(), it.next()) else { return false };
+    h.len() == 2 && m.len() == 2
+        && h.parse::<u32>().map(|v| v < 24).unwrap_or(false)
+        && m.parse::<u32>().map(|v| v < 60).unwrap_or(false)
+}
+
+/// 日历图标（矢量，圆角同岛）：外框+顶栏+挂环+日期点
+fn draw_calendar_icon(p: &egui::Painter, c: Pos2, size: f32, col: Color32, accent: Color32) {
+    let r = Rect::from_center_size(c + vec2(0.0, 1.0), vec2(size, size * 0.92));
+    p.rect_stroke(r, Rounding::same(4), Stroke::new(1.7, col), egui::StrokeKind::Inside);
+    p.line_segment([pos2(r.min.x + 1.0, r.min.y + size * 0.30),
+                    pos2(r.max.x - 1.0, r.min.y + size * 0.30)], Stroke::new(1.7, col));
+    for dx in [-0.26, 0.26] {
+        let x = c.x + size * dx;
+        p.line_segment([pos2(x, r.min.y - 2.5), pos2(x, r.min.y + 3.0)],
+                       Stroke::new(1.9, col));
+    }
+    for (dx, dy) in [(-0.24, 0.10), (0.0, 0.10), (0.24, 0.10), (-0.24, 0.30), (0.0, 0.30)] {
+        p.circle_filled(c + vec2(size * dx, size * dy), 1.35, accent);
     }
 }
 
@@ -3201,6 +3548,25 @@ impl App {
                 changed |= toggle_row(ui, "Outlook 新邮件", accent, &mut s.notify_outlook);
                 changed |= toggle_row(ui, "显示发送者名字", accent, &mut s.notify_show_sender);
             }
+            section(ui, "日历待办");
+            changed |= toggle_row(ui, "待办到点提醒", accent, &mut s.todo_remind_enabled);
+            if s.todo_remind_enabled {
+                ui.label(egui::RichText::new("提前提醒").color(Color32::WHITE).size(13.0));
+                ui.horizontal(|ui| {
+                    for lead in [0u32, 5, 10, 15, 30] {
+                        let label = if lead == 0 { "准时".into() } else { format!("{lead}分钟") };
+                        let sel = s.todo_remind_lead == lead;
+                        let btn = egui::Button::new(egui::RichText::new(label)
+                            .color(if sel { Color32::WHITE } else { Color32::from_rgba_unmultiplied(255,255,255,180) }))
+                            .fill(if sel { with_alpha(accent, 0.85) }
+                                  else { Color32::from_rgba_unmultiplied(255,255,255,26) })
+                            .rounding(Rounding::same(12));
+                        if ui.add(btn).clicked() { s.todo_remind_lead = lead; changed = true; }
+                    }
+                });
+            }
+            changed |= toggle_row(ui, "日历周一为一周开始", accent, &mut s.cal_week_monday);
+            changed |= toggle_row(ui, "日历格显示农历/节日", accent, &mut s.cal_show_lunar);
             section(ui, "输入法");
             changed |= toggle_row(ui, "中英切换指示（Shift 时显示）", accent, &mut s.ime_indicator);
             section(ui, "逻辑规则（自定义）");
