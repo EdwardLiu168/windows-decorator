@@ -56,6 +56,7 @@ pub struct Settings {
     pub todos: Vec<Todo>, // 日历待办，持久化
     pub todo_remind_enabled: bool, // 待办到点提醒，默认开
     pub todo_remind_lead: u32,     // 提前提醒分钟 0/5/10/15/30
+    pub todo_remind_in_dnd: bool,  // 免打扰时待办照常提醒，默认开（Edward 2027-01-02 选做成设置项）
     pub cal_week_monday: bool,     // 日历周一为一周开始
     pub cal_show_lunar: bool,      // 日历格显示农历/节日小字   // 多音乐选择器锁定目标（第 4/44 条），空=自动
 }
@@ -96,7 +97,7 @@ impl Default for Settings {
             selected_music_app: String::new(),
             notify_enabled: true,
             notify_qq: true, notify_wechat: true, notify_wxwork: true,
-            notify_dingtalk: true, notify_outlook: true, notify_show_sender: true, dnd: false, ime_indicator: true, todos: Vec::new(), todo_remind_enabled: true, todo_remind_lead: 0, cal_week_monday: false, cal_show_lunar: true,
+            notify_dingtalk: true, notify_outlook: true, notify_show_sender: true, dnd: false, ime_indicator: true, todos: Vec::new(), todo_remind_enabled: true, todo_remind_lead: 0, todo_remind_in_dnd: true, cal_week_monday: false, cal_show_lunar: true,
         }
     }
 }

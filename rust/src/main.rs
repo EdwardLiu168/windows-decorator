@@ -1111,6 +1111,13 @@ impl eframe::App for App {
             self.power_notice = None;
         }
         // 待办提醒：到点胶囊弹出（只判本地时间，不联网）
+        // 免打扰与待办关系是设置项（默认照常弹）：关掉该项后，免打扰期间不弹，
+        // 且不把 reminded 吞掉——关免打扰后仍在提醒窗口内会补弹；已弹出的也收回。
+        let todo_blocked_by_dnd = self.s.dnd && !self.s.todo_remind_in_dnd;
+        if todo_blocked_by_dnd
+            && self.power_notice.as_ref().map(|(n, _)| n.starts_with("待办")).unwrap_or(false) {
+            self.power_notice = None;
+        }
         if self.todo_check_at.map(|t| t.elapsed() > Duration::from_secs(1)).unwrap_or(true) {
             self.todo_check_at = Some(Instant::now());
             let d = calendar::now_local();
@@ -1122,7 +1129,7 @@ impl eframe::App for App {
                 let due_min = if due.len() == 2 {
                     due[0].parse::<u32>().unwrap_or(99) * 60 + due[1].parse::<u32>().unwrap_or(99)
                 } else { u32::MAX };
-                if self.s.todo_remind_enabled && !t.done && !t.reminded && t.date == today
+                if self.s.todo_remind_enabled && !todo_blocked_by_dnd && !t.done && !t.reminded && t.date == today
                     && !t.time.is_empty()
                     && due_min.saturating_sub(self.s.todo_remind_lead) <= now_min
                     && now_min <= due_min + 5 {
@@ -3551,6 +3558,7 @@ impl App {
             section(ui, "日历待办");
             changed |= toggle_row(ui, "待办到点提醒", accent, &mut s.todo_remind_enabled);
             if s.todo_remind_enabled {
+                changed |= toggle_row(ui, "免打扰时待办照常提醒", accent, &mut s.todo_remind_in_dnd);
                 ui.label(egui::RichText::new("提前提醒").color(Color32::WHITE).size(13.0));
                 ui.horizontal(|ui| {
                     for lead in [0u32, 5, 10, 15, 30] {
