@@ -64,6 +64,25 @@ pub fn poll_selected(selected: &str) -> MediaInfo {
     if let Ok(tl) = session.GetTimelineProperties() {
         if let Ok(p) = tl.Position() { info.position_secs = p.Duration as f64 / 10_000_000.0; }
         if let Ok(d) = tl.EndTime() { info.duration_secs = d.Duration as f64 / 10_000_000.0; }
+        // SMTC Position 是 LastUpdatedTime 时刻的值，不修正歌词恒慢一截。
+        // 播放中按距今时长外推（封顶防陈旧时间戳跳飞）。
+        if info.playing {
+            if let Ok(lu) = tl.LastUpdatedTime() {
+                // DateTime.UniversalTime: 100ns since 1601-01-01
+                let now_100ns = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| (d.as_secs() as i64 + 11_644_473_600) * 10_000_000
+                        + (d.subsec_nanos() / 100) as i64)
+                    .unwrap_or(0);
+                let delta = (now_100ns - lu.UniversalTime) as f64 / 10_000_000.0;
+                if (0.0..=30.0).contains(&delta) {
+                    info.position_secs += delta;
+                    if info.duration_secs > 0.0 {
+                        info.position_secs = info.position_secs.min(info.duration_secs);
+                    }
+                }
+            }
+        }
     }
     info
 }
@@ -151,7 +170,17 @@ pub fn parse_lrc(lrc: &str) -> Vec<LyricLine> {
             }
             rest = &rest[end + 1..];
         }
-        let text = rest.trim().to_string();
+        // 特殊字符清洗（偶发问号排查）：BOM/零宽/控制符/替换符/私用区
+        // 字符无字形必变 ?，源头剔除；HTML 实体还原常见几个。
+        let cleaned: String = rest.chars()
+            .filter(|c| !matches!(c, '\u{feff}' | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}' | '\u{fffd}')
+                && !c.is_control()
+                && !('\u{e000}'..='\u{f8ff}').contains(c))
+            .collect();
+        let text = cleaned.replace("&amp;", "&").replace("&quot;", "\"")
+            .replace("&#39;", "'").replace("&apos;", "'")
+            .trim().to_string();
         let credit = ["词：", "曲：", "编曲：", "制作人：", "混音：", "母带：", "录音：",
                       "和声：", "吉他：", "贝斯：", "鼓：", "弦乐：", "OP：", "SP：",
                       "词:", "曲:", "编曲:", "制作人:"]

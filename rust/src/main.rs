@@ -268,11 +268,22 @@ impl App {
                     });
                     lyric_done_at = Some(Instant::now());
                 }
-                if (info.position_secs - last_reported).abs() > 2.0 {
-                    clock_pos = info.position_secs;
-                    clock_at = Instant::now();
+                // 歌词时钟校正：旧版仅 >2s 跳变才重置，初始偏差/暂停恢复后
+                // 外推时钟与真实进度长期错位（歌词对不上）。每轮与 SMTC
+                // 报告值（已按 LastUpdatedTime 修正）比对：大偏差直接吸附，
+                // 小偏差半量修正防抖。
+                if info.playing {
+                    let predicted = clock_pos + clock_at.elapsed().as_secs_f64();
+                    let err = info.position_secs - predicted;
+                    if err.abs() > 0.6 {
+                        clock_pos = info.position_secs;
+                        clock_at = Instant::now();
+                    } else if err.abs() > 0.05 {
+                        clock_pos += err * 0.5;
+                    }
                 }
                 last_reported = info.position_secs;
+                let _ = last_reported;
                 if info.playing {
                     info.position_secs = clock_pos + clock_at.elapsed().as_secs_f64();
                 } else {
@@ -606,8 +617,13 @@ fn install_fonts(ctx: &egui::Context) {
         }
         // 数字字体对齐 C#（YaHei UI, Segoe UI + SemiBold + Tabular）：
         // Segoe UI Semibold 数字等宽又好看，别用 Consolas 等宽体（Edward 说太丑）
+        // 日韩/emoji 回退（歌词问号根治）：雅黑无谚文/部分假名，瘦身去掉 egui
+        // 默认字体后无回退全变 ?。系统字体内存映射共享页，不进私有内存。
         for (name, file) in [("segoe-sb", "seguisb.ttf"), ("segoe", "segoeui.ttf"),
-                             ("mdl2", "segmdl2.ttf")] {
+                             ("mdl2", "segmdl2.ttf"), ("yugothic", "YuGothM.ttc"),
+                             ("yugothic-bold", "YuGothB.ttc"), ("malgun", "malgun.ttf"),
+                             ("malgun-bold", "malgunbd.ttf"), ("emoji", "seguiemj.ttf"),
+                             ("simsun", "simsun.ttc")] {
             if let Some(bytes) = mmap_font(&format!(r"{windir}\Fonts\{file}")) {
                 fonts.font_data.insert(name.into(), egui::FontData::from_static(bytes).into());
             }
@@ -615,13 +631,19 @@ fn install_fonts(ctx: &egui::Context) {
         if fonts.font_data.contains_key("yahei") {
             // 内存优化：雅黑在场就丢掉 egui 自带默认字体（Ubuntu/emoji 等几 MB + 字形图集）
             let keep: Vec<String> = fonts.font_data.keys()
-                .filter(|k| !matches!(k.as_str(),"yahei"|"yahei-bold"|"segoe"|"segoe-sb"|"mdl2"))
+                .filter(|k| !matches!(k.as_str(),"yahei"|"yahei-bold"|"segoe"|"segoe-sb"|"mdl2"|"yugothic"|"yugothic-bold"|"malgun"|"malgun-bold"|"emoji"|"simsun"))
                 .cloned().collect();
             for k in keep { fonts.font_data.remove(&k); }
             for fam in fonts.families.values_mut() {
                 fam.retain(|n| fonts.font_data.contains_key(n));
             }
-            fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "yahei".into());
+            let prop = fonts.families.entry(egui::FontFamily::Proportional).or_default();
+            prop.insert(0, "yahei".into());
+            for fb in ["yugothic", "malgun", "simsun", "segoe", "emoji"] {
+                if fonts.font_data.contains_key(fb) && !prop.iter().any(|n| n == fb) {
+                    prop.push(fb.into());
+                }
+            }
             // 等宽数字（第 12 条）：Segoe UI 数字 tabular，中文回退雅黑
             let mono = fonts.families.entry(egui::FontFamily::Monospace).or_default();
             mono.insert(0, "yahei".into());
@@ -631,6 +653,9 @@ fn install_fonts(ctx: &egui::Context) {
         let mut bold_fam: Vec<String> = Vec::new();
         if fonts.font_data.contains_key("yahei-bold") { bold_fam.push("yahei-bold".into()); }
         if fonts.font_data.contains_key("yahei") { bold_fam.push("yahei".into()); }
+        for fb in ["yugothic-bold", "malgun-bold", "yugothic", "malgun", "emoji"] {
+            if fonts.font_data.contains_key(fb) { bold_fam.push(fb.into()); }
+        }
         if bold_fam.is_empty() {
             bold_fam = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
         }
