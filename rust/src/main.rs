@@ -108,7 +108,7 @@ struct App {
     cpu_at: Option<Instant>,
     capsule_press: Option<(Pos2, Instant, bool)>,
     notice_p: f32, notice_v: f32, notice_key: String,
-    notice_click_at: Option<Instant>, suppress_notices: bool,
+    notice_click_at: Option<Instant>, suppress_notices: bool, dismissed_kinds: Vec<notify::Kind>, dismiss_ghost: Option<(notify::Kind, Instant, Rect)>,
     vis_p: f32, vis_v: f32,
     // 果冻动画：动画期间冻结起止尺寸（C# AnimateTo 捕获 from/to 同理），
     // 歌词/页面中途变宽不许把正在跑的弹簧几何拽跳
@@ -415,7 +415,7 @@ impl App {
             title_since: 0.0,
             cpu_at: None,
             capsule_press: None, notice_p: 0.0, notice_v: 0.0, notice_key: String::new(),
-            notice_click_at: None, suppress_notices: false, vis_p: 1.0, vis_v: 0.0,
+            notice_click_at: None, suppress_notices: false, dismissed_kinds: Vec::new(), dismiss_ghost: None, vis_p: 1.0, vis_v: 0.0,
             anim_capsule_w: None,
             anim_exp_h: None,
             power_cache: None,
@@ -1104,6 +1104,7 @@ impl eframe::App for App {
         notify::set_ctx(ctx.clone());
         while let Ok(n)=self.notice_rx.try_recv(){ self.notices=n; }
         {
+            self.dismissed_kinds.retain(|k| self.notices.iter().any(|n| n.kind==*k));
             let ns=self.active_notices();
             if !ns.is_empty() { self.last_notices=ns.clone(); }
             let key=ns.iter().map(|n|n.kind.key()).collect::<Vec<_>>().join(",");
@@ -1520,6 +1521,24 @@ impl eframe::App for App {
                     self.draw_notices_at(ui, x, cy, avail, &ns, max_size);
                 }
                 self.suppress_notices = false;
+                if let Some((kind, at, rect)) = self.dismiss_ghost {
+                    let t = at.elapsed().as_secs_f32() / 0.28;
+                    if t >= 1.0 { self.dismiss_ghost = None; } else {
+                        ctx.request_repaint();
+                        let e = 1.0 - (1.0 - t).powi(3);
+                        let size = rect.width() * (1.0 - 0.7 * e);
+                        let (key, b64) = match kind {
+                            notify::Kind::Qq => ("notify-qq", assets::ICON_NOTIFY_QQ),
+                            notify::Kind::Wechat => ("notify-wechat", assets::ICON_NOTIFY_WECHAT),
+                            notify::Kind::WxWork => ("notify-wxwork", assets::ICON_NOTIFY_WXWORK),
+                            notify::Kind::Dingtalk => ("notify-dingtalk", assets::ICON_NOTIFY_DINGTALK),
+                            notify::Kind::Outlook => ("notify-outlook", assets::ICON_NOTIFY_OUTLOOK),
+                        };
+                        ui.set_opacity(1.0 - e);
+                        self.draw_tex(ui, Rect::from_center_size(rect.center(), vec2(size, size)), key, b64);
+                        ui.set_opacity(1.0);
+                    }
+                }
                 // 电源通知（82/84）：展开/紧凑态也推（旧版只画在小胶囊，
                 // 展开时插拔通知被吞、3.5s 后过期消失，看起来弹窗没了）
                 if compact && self.power_notice.is_some() {
@@ -1538,7 +1557,7 @@ fn animating_check(p: f32, target: f32) -> bool { (p - target).abs() > 0.001 }
 impl App {
     fn active_notices(&self) -> Vec<notify::Notice> {
         if !self.s.notify_enabled || self.s.dnd { return Vec::new(); }
-        self.notices.iter().copied().filter(|n| match n.kind {
+        self.notices.iter().copied().filter(|n| !self.dismissed_kinds.contains(&n.kind)).filter(|n| match n.kind {
             notify::Kind::Qq => self.s.notify_qq,
             notify::Kind::Wechat => self.s.notify_wechat,
             notify::Kind::WxWork => self.s.notify_wxwork,
@@ -1590,6 +1609,14 @@ impl App {
             }
             if resp.clicked() { self.notice_click_at = Some(Instant::now());
                 notify::activate_kind(ntc.kind, ntc.hwnd); }
+            if resp.secondary_clicked() {
+                // 右键消除：图标缩小淡出 ghost 动画，消息清除不跳转
+                self.notice_click_at = Some(Instant::now());
+                if !self.dismissed_kinds.contains(&ntc.kind) { self.dismissed_kinds.push(ntc.kind); }
+                self.dismiss_ghost = Some((ntc.kind, Instant::now(), rect));
+                notify::clear_kind(ntc.kind);
+                ui.ctx().request_repaint();
+            }
             x += size + 6.0;
         }
         if show_text {
