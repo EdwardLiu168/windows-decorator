@@ -24,9 +24,30 @@ pub fn activate(hwnd: isize) {
     use windows::Win32::System::Threading::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
     unsafe {
-        let h = HWND(hwnd as *mut _);
+        let mut h = HWND(hwnd as *mut _);
         if !IsWindow(h).as_bool() { return; }
+        // QQ 闪烁窗常是隐藏主窗/托盘窗，直接 SetForeground 无效：
+        // 目标不可见时找同进程可见主窗（面积最大者）来跳
+        if !IsWindowVisible(h).as_bool() {
+            let mut pid=0u32; GetWindowThreadProcessId(h,Some(&mut pid));
+            unsafe extern "system" fn cb(w:HWND,l:LPARAM)->BOOL{
+                let st=&mut *(l.0 as *mut (u32,isize,i64));
+                let mut wp=0u32; GetWindowThreadProcessId(w,Some(&mut wp));
+                if wp==st.0 && IsWindowVisible(w).as_bool() {
+                    let mut r=RECT::default();
+                    if GetWindowRect(w,&mut r).is_ok() {
+                        let area=((r.right-r.left) as i64)*((r.bottom-r.top) as i64);
+                        if area>st.2 { st.1=w.0 as isize; st.2=area; }
+                    }
+                }
+                BOOL(1)
+            }
+            let mut st=(pid,0isize,0i64);
+            let _=EnumWindows(Some(cb),LPARAM(&mut st as *mut _ as isize));
+            if st.1!=0 { h=HWND(st.1 as *mut _); }
+        }
         if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
+        else if !IsWindowVisible(h).as_bool() { let _ = ShowWindow(h, SW_SHOW); }
         // AttachThreadInput 绕过前台锁，保证点图标真能跳过去
         let fg = GetForegroundWindow();
         let cur = GetCurrentThreadId();
@@ -35,7 +56,14 @@ pub fn activate(hwnd: isize) {
         let _ = AttachThreadInput(cur, fg_tid, true);
         let _ = AttachThreadInput(cur, tgt_tid, true);
         let _ = BringWindowToTop(h);
-        let _ = SetForegroundWindow(h);
+        let ok = SetForegroundWindow(h).as_bool();
+        if !ok { // 前台锁兜底：短暂置顶再取消 + SwitchToThisWindow
+            let _ = SetWindowPos(h, HWND_TOPMOST, 0,0,0,0,
+                SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
+            let _ = SetWindowPos(h, HWND_NOTOPMOST, 0,0,0,0,
+                SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
+            SwitchToThisWindow(h, true);
+        }
         let _ = AttachThreadInput(cur, tgt_tid, false);
         let _ = AttachThreadInput(cur, fg_tid, false);
     }
@@ -96,7 +124,21 @@ mod imp {
                 if Process32NextW(snap,&mut e).is_err(){break;} } }
             let _=CloseHandle(snap); out }
     }
+    thread_local! {
+        static KIND_CACHE: std::cell::RefCell<HashMap<u32,Option<Kind>>> =
+            std::cell::RefCell::new(HashMap::new());
+    }
     fn kind_of(hwnd: HWND) -> Option<Kind> {
+        let mut pid=0u32;
+        unsafe { GetWindowThreadProcessId(hwnd,Some(&mut pid)); }
+        if pid==0 { return None; }
+        if let Some(k)=KIND_CACHE.with(|c| c.borrow().get(&pid).copied()) { return k; }
+        let k=kind_of_uncached(hwnd);
+        KIND_CACHE.with(|c| { let mut c=c.borrow_mut();
+            if c.len()>512 { c.clear(); } c.insert(pid,k); });
+        k
+    }
+    fn kind_of_uncached(hwnd: HWND) -> Option<Kind> {
         match proc_name(hwnd)?.as_str(){
             "qq.exe"|"tim.exe"=>Some(Kind::Qq),
             "weixin.exe"|"wechat.exe"=>Some(Kind::Wechat),
@@ -124,9 +166,9 @@ mod imp {
             let mut active:HashMap<&'static str,Notice>=HashMap::new();
             let mut last_sent:Vec<Notice>=Vec::new();
             loop{
-                // 500ms 超时轮询前台：切过去即清除该应用提醒
+                // 100ms 超时轮询（QQ 延迟根治：旧 500ms+逐窗查进程名）：切过去即清除该应用提醒
                 let mut msg=MSG::default();
-                let r=MsgWaitForMultipleObjects(None,false,500,QS_ALLINPUT);
+                let r=MsgWaitForMultipleObjects(None,false,100,QS_ALLINPUT);
                 if r==WAIT_OBJECT_0{
                     while PeekMessageW(&mut msg,None,0,0,PM_REMOVE).as_bool(){
                         if msg.message==shell_msg{

@@ -106,7 +106,10 @@ struct App {
     title_key: String,
     title_since: f64,
     cpu_at: Option<Instant>,
-    capsule_press: Option<(Pos2, Instant)>,
+    capsule_press: Option<(Pos2, Instant, bool)>,
+    notice_p: f32, notice_v: f32, notice_key: String,
+    notice_click_at: Option<Instant>,
+    vis_p: f32, vis_v: f32,
     // 果冻动画：动画期间冻结起止尺寸（C# AnimateTo 捕获 from/to 同理），
     // 歌词/页面中途变宽不许把正在跑的弹簧几何拽跳
     anim_capsule_w: Option<f32>,
@@ -409,7 +412,8 @@ impl App {
             title_key: String::new(),
             title_since: 0.0,
             cpu_at: None,
-            capsule_press: None,
+            capsule_press: None, notice_p: 0.0, notice_v: 0.0, notice_key: String::new(),
+            notice_click_at: None, vis_p: 1.0, vis_v: 0.0,
             anim_capsule_w: None,
             anim_exp_h: None,
             power_cache: None,
@@ -1094,8 +1098,29 @@ impl eframe::App for App {
         if self.expanded && self.page == Page::Weather {
             self.dismiss_warning();
         }
+        // 通知弹簧：新消息胀开（图标缩放过冲+淡入+滑入），消失缩回，不许蹦
+        while let Ok(n)=self.notice_rx.try_recv(){ self.notices=n; }
+        {
+            let ns=self.active_notices();
+            let key=ns.iter().map(|n|n.kind.key()).collect::<Vec<_>>().join(",");
+            if key!=self.notice_key {
+                if !key.is_empty() && !key.split(',').all(|k| self.notice_key.split(',').any(|o|o==k)) {
+                    self.notice_p=self.notice_p.min(0.15); self.notice_v=0.0;
+                }
+                self.notice_key=key;
+            }
+            let tgt=if ns.is_empty(){0.0}else{1.0};
+            let mut rem=spring_dt;
+            while rem>0.0{let h=rem.min(1.0/480.0);
+                let f=stiffness*(tgt-self.notice_p)-damping*self.notice_v;
+                self.notice_v+=f*h; self.notice_p+=self.notice_v*h; rem-=h;}
+            if (self.notice_p-tgt).abs()<0.002 && self.notice_v.abs()<0.03 {
+                self.notice_p=tgt; self.notice_v=0.0;
+            }
+        }
         // 满帧动画；静止 50ms 刷新（胶囊图标动画/托盘/穿透判定，第 53 条）
         if animating || self.media.playing || self.power_notice.is_some()
+            || (self.notice_p - if self.active_notices().is_empty() {0.0} else {1.0}).abs() > 0.002
             || (self.sort_p - if self.sort_open { 1.0 } else { 0.0 }).abs() > 0.002
             || self.page_anim_at.map(|t| t.elapsed() < Duration::from_millis(320)).unwrap_or(false) {
             ctx.request_repaint();
@@ -1233,7 +1258,18 @@ impl eframe::App for App {
                 self.leave_since = None;
             }
         }
-        let island_visible = !self.hidden && !fullscreen_hidden;
+        // 全局动画审计：隐藏/全屏/召唤不再硬切，vis_p 弹簧缩没/胀出
+        let vis_tgt = if !self.hidden && !fullscreen_hidden {1.0} else {0.0};
+        {
+            let mut rem=spring_dt;
+            while rem>0.0{let h=rem.min(1.0/480.0);
+                let f=stiffness*(vis_tgt-self.vis_p)-damping*self.vis_v;
+                self.vis_v+=f*h; self.vis_p+=self.vis_v*h; rem-=h;}
+            if (self.vis_p-vis_tgt).abs()<0.002 && self.vis_v.abs()<0.03 {
+                self.vis_p=vis_tgt; self.vis_v=0.0;
+            } else { ctx.request_repaint(); }
+        }
+        let island_visible = vis_tgt>0.5 || self.vis_p>0.02;
         // 透明区点击穿透：光标不在岛上时整窗穿透；判定区外扩 8px，
         // 提前关穿透，避免光标刚进岛就点、穿透还没关导致点不开
         let pointer_near_island = global_pointer
@@ -1254,10 +1290,11 @@ impl eframe::App for App {
         // 点胶囊展开走全局判定兜底（穿透竞态时 egui 收不到点击，不能点不开）：
         // 按下记位置，松开位移<6px 才算点击展开，拖拽移位不误展开（50 条）
         if global_clicked && island_visible && pointer_in_island && !self.expanded {
-            self.capsule_press = global_pointer.map(|pp| (pp, now));
+            let had = !self.active_notices().is_empty();
+            self.capsule_press = global_pointer.map(|pp| (pp, now, had));
         }
         if !left {
-            if let Some((press_pos, press_at)) = self.capsule_press.take() {
+            if let Some((press_pos, press_at, press_had_notice)) = self.capsule_press.take() {
                 let moved = global_pointer
                     .map(|pp| (pp - press_pos).length()).unwrap_or(99.0);
                 if island_visible && !self.expanded && moved < 6.0
@@ -1267,8 +1304,9 @@ impl eframe::App for App {
                     // 25/39：胶囊有预警时点击直达天气页并关闭预警。
                     // 必须在这里判——全局兜底先于 Area 点击处理展开，
                     // 旧版只在 Area 里关预警，展开后 !expanded 不成立，永远关不掉
-                    if !self.active_notices().is_empty() {
-                        // 点通知区只跳转，不展开（图标点击在绘制层处理）
+                    if press_had_notice || !self.active_notices().is_empty() {
+                        // 点通知只跳转不展开：按下时有通知即锁定，
+                        // 跳转后通知被清也不能误判成普通胶囊点击展开
                     } else if self.warning_active().is_some() {
                         self.dismiss_warning();
                         self.set_expanded(true);
@@ -1288,6 +1326,7 @@ impl eframe::App for App {
             .fixed_pos(pos2(0.0, 0.0))
             .show(ctx, |ui| {
                 ui.set_min_size(vec2(view_w, view_h));
+                ui.set_opacity(self.vis_p.clamp(0.0,1.0));
                 let painter = ui.painter().clone();
                 // 岛体背景：竖向渐变（顶部浅→中部原色→底部深），专辑色/手动色
                 // 都走这条；液态玻璃已按 Edward 要求直接删除，不再有开关/高光层。
@@ -1341,7 +1380,8 @@ impl eframe::App for App {
 
                 // 悬停展开（第 30 条）：280ms 展开，移开 650ms 收起，设置页不误收
                 if self.s.expand_mode == "hover" {
-                    if inside && !self.expanded {
+                    if inside && !self.expanded && self.active_notices().is_empty()
+                        && self.notice_click_at.map(|t|t.elapsed()>Duration::from_millis(900)).unwrap_or(true) {
                         let since = *self.hover_since.get_or_insert(now);
                         if now.duration_since(since) > Duration::from_millis(280) {
                             self.set_expanded(true);
@@ -1376,7 +1416,9 @@ impl eframe::App for App {
                 if clicked {
                     if let Some(pp) = pointer {
                         if island.contains(pp) {
-                            if !self.expanded && self.drag_moved <= 6.0 {
+                            if !self.expanded && self.drag_moved <= 6.0
+                                && self.active_notices().is_empty()
+                                && self.notice_click_at.map(|t|t.elapsed()>Duration::from_millis(900)).unwrap_or(true) {
                                 if self.warning_active().is_some() {
                                     self.dismiss_warning();
                                     self.set_expanded(true);
@@ -1448,13 +1490,13 @@ impl eframe::App for App {
                     self.draw_power_notice_overlay(ui, island);
                 }
                 if self.expanded && !self.active_notices().is_empty() {
+                    // 融入大岛顶部空区（顶栏与内容之间），无药丸底无黑边，
+                    // 随 notice_p 弹簧淡入滑入，像岛自己长出来的
                     let ns = self.active_notices();
                     let w = 44.0 + ns.len() as f32 * 32.0 + 76.0;
-                    let pill = Rect::from_center_size(
-                        pos2(island.center().x, island.min.y + 24.0), vec2(w, 40.0));
-                    ui.painter().rect_filled(pill, Rounding::same(20),
-                        Color32::from_rgba_unmultiplied(0x1A,0x1A,0x20,235));
-                    self.draw_notices_row(ui, pill, &ns);
+                    let row = Rect::from_center_size(
+                        pos2(island.center().x, island.min.y + 53.0), vec2(w, 32.0));
+                    self.draw_notices_row(ui, row, &ns);
                 }
                 if !self.s.first_run_done && self.expanded {
                     self.draw_first_run(ui, island);
@@ -1479,9 +1521,12 @@ impl App {
     /// 左边排图标，右边「· 新消息」；图标等比缩放完整显示不截断，点图标跳转
     fn draw_notices_row(&mut self, ui: &mut egui::Ui, island: Rect, ns: &[notify::Notice]) {
         let p = ui.painter().clone();
-        let cy = island.center().y;
-        let size = (island.height() - 14.0).clamp(18.0, 30.0);
-        let mut x = island.min.x + 16.0;
+        let np = self.notice_p.clamp(-0.08, 1.18);
+        let alpha = np.clamp(0.0, 1.0);
+        let slide = -16.0 * (1.0 - alpha);
+        let cy = island.center().y + 6.0 * (1.0 - alpha);
+        let size = ((island.height() - 14.0).clamp(18.0, 30.0)) * (0.55 + 0.45 * np.max(0.0));
+        let mut x = island.min.x + 16.0 + slide;
         for n in ns {
             let rect = Rect::from_center_size(pos2(x + size/2.0, cy), vec2(size, size));
             let (key, b64) = match n.kind {
@@ -1491,18 +1536,20 @@ impl App {
                 notify::Kind::Dingtalk => ("notify-dingtalk", assets::ICON_NOTIFY_DINGTALK),
                 notify::Kind::Outlook => ("notify-outlook", assets::ICON_NOTIFY_OUTLOOK),
             };
+            ui.set_opacity(alpha);
             self.draw_tex(ui, rect, key, b64);
+            ui.set_opacity(1.0);
             let resp = ui.interact(rect.expand(3.0), egui::Id::new(key), Sense::click());
             if resp.hovered() {
                 p.rect_stroke(rect.expand(2.0), Rounding::same(8),
                     Stroke::new(1.5, Color32::from_rgba_unmultiplied(255,255,255,120)),
                     egui::StrokeKind::Outside);
             }
-            if resp.clicked() { notify::activate(n.hwnd); }
+            if resp.clicked() { self.notice_click_at = Some(Instant::now()); notify::activate(n.hwnd); }
             x += size + 6.0;
         }
         p.text(pos2(x + 2.0, cy), Align2::LEFT_CENTER, "· 新消息",
-               bold(14.0), Color32::WHITE);
+               bold(14.0), Color32::from_rgba_unmultiplied(255,255,255,(255.0*alpha) as u8));
     }
     /// 最大化紧凑胶囊（第 29 条）：天气图标 + 时间
     fn draw_compact(&mut self, ui: &mut egui::Ui, island: Rect) {
