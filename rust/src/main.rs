@@ -1078,6 +1078,7 @@ impl eframe::App for App {
         }
         // 满帧动画；静止 50ms 刷新（胶囊图标动画/托盘/穿透判定，第 53 条）
         if animating || self.media.playing || self.power_notice.is_some()
+            || (self.sort_p - if self.sort_open { 1.0 } else { 0.0 }).abs() > 0.002
             || self.page_anim_at.map(|t| t.elapsed() < Duration::from_millis(320)).unwrap_or(false) {
             ctx.request_repaint();
         } else {
@@ -2466,7 +2467,7 @@ impl App {
             let steps = ((dt / (1.0 / 480.0)).ceil() as i32).max(1);
             let h = dt / steps as f32;
             for _ in 0..steps {
-                let a = 260.0 * (target - self.sort_p) - 22.0 * self.sort_v;
+                let a = 460.0 * (target - self.sort_p) - 31.0 * self.sort_v; // 97b 更硬更快收尾，长尾=卡感
                 self.sort_v += a * h;
                 self.sort_p += self.sort_v * h;
             }
