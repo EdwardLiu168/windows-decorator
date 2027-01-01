@@ -19,6 +19,8 @@ pub fn start(_tx: Sender<Vec<Notice>>) {}
 pub fn activate(_hwnd: isize) {}
 #[cfg(not(windows))]
 pub fn activate_kind(_kind: Kind, _hwnd: isize) {}
+#[cfg(not(windows))]
+pub fn clear_kind(_kind: Kind) {}
 
 #[cfg(windows)]
 pub fn activate(hwnd: isize) {
@@ -72,7 +74,12 @@ pub fn activate(hwnd: isize) {
 }
 
 #[cfg(windows)]
+pub fn clear_kind(kind: Kind) { imp::clear_kind(kind); }
+
+#[cfg(windows)]
 pub fn activate_kind(kind: Kind, hwnd: isize) {
+    // 点图标即已读：先清通知（toast 表+已读水位），再跳转，避免清掉又被 toast 塞回
+    clear_kind(kind);
     use windows::Win32::Foundation::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
     unsafe {
@@ -195,13 +202,26 @@ mod imp {
     // QQ toast 也比任务栏闪烁早到——五家统一走这里提速，闪烁作兜底。
     pub static TOAST: std::sync::Mutex<Option<std::collections::HashMap<&'static str,std::time::Instant>>> =
         std::sync::Mutex::new(None);
+    // 已读水位：切到该应用/点图标清除后，旧 toast 不得再塞回（Outlook 删不掉根因：
+    // active 清了但 TOAST 表留 300s，下一轮 or_insert 又复活）
+    pub static DISMISSED: std::sync::Mutex<Option<std::collections::HashMap<&'static str,std::time::Instant>>> =
+        std::sync::Mutex::new(None);
+    pub fn clear_kind(kind: Kind) {
+        if let Ok(mut g)=TOAST.lock(){ if let Some(m)=g.as_mut(){ m.remove(kind.key()); } }
+        if let Ok(mut g)=DISMISSED.lock(){
+            g.get_or_insert_with(Default::default).insert(kind.key(),std::time::Instant::now());
+        }
+        log(&format!("clear kind={}",kind.key()));
+        if let Some(ctx)=WAKE.get(){ctx.request_repaint();}
+    }
     fn kind_of_aumid(a:&str)->Option<Kind>{
         let a=a.to_lowercase();
         if a.contains("outlook")||a.contains("olk")||a.contains("hxmail") {Some(Kind::Outlook)}
         else if a.contains("weixin")||a.contains("wechat")&&!a.contains("wxwork") {Some(Kind::Wechat)}
         else if a.contains("wxwork")||a.contains("wecom") {Some(Kind::WxWork)}
         else if a.contains("dingtalk") {Some(Kind::Dingtalk)}
-        else if a.contains("tencent")&&(a.contains("qq")||a.contains("tim")) {Some(Kind::Qq)}
+        // 日志实证：QQ 的 AUMID 就是裸 "QQ"，旧规则要求含 tencent 恒不匹配
+        else if a=="qq"||a=="tim"||a.contains("tencent")||a.starts_with("qq.")||a.contains(".qq")||a.contains("qq!") {Some(Kind::Qq)}
         else {None}
     }
     fn toast_thread(){
@@ -218,13 +238,14 @@ mod imp {
             std::thread::sleep(std::time::Duration::from_millis(300));
             let notes=match listener.GetNotificationsAsync(NotificationKinds::Toast).and_then(|op|op.get()){
                 Ok(n)=>n,Err(_)=>continue};
-            let mut cur_ids=std::collections::HashSet::new();
+            let mut cur_ids=std::collections::HashSet::new(); let mut present_kinds:std::collections::HashSet<&'static str>=std::collections::HashSet::new();
             if let Ok(iter)=notes.First(){ loop{
                 if let Ok(note)=iter.Current(){
                     let id=note.Id().unwrap_or(0); cur_ids.insert(id);
                     let aumid=note.AppInfo().and_then(|a|a.AppUserModelId())
                         .map(|s|s.to_string()).unwrap_or_default();
                     if logged_aumids.insert(aumid.clone()){ log(&format!("toast aumid={aumid}")); }
+                    if let Some(k)=kind_of_aumid(&aumid){ present_kinds.insert(k.key()); }
                     if !first && !seen.contains(&id){
                         if let Some(k)=kind_of_aumid(&aumid){
                             log(&format!("toast new kind={}",k.key()));
@@ -236,6 +257,16 @@ mod imp {
                 }
                 if !iter.MoveNext().unwrap_or(false){break;}
             }}
+            // toast 已读同步：通知从中心消失（在 Outlook 里读了/划掉）→ 岛上同步清除
+            if !first {
+                if let Ok(mut g)=TOAST.lock(){
+                    if let Some(m)=g.as_mut(){
+                        let before=m.len();
+                        m.retain(|k,_|present_kinds.contains(k));
+                        if m.len()!=before{ log("toast sync cleared"); if let Some(ctx)=WAKE.get(){ctx.request_repaint();} }
+                    }
+                }
+            }
             seen=cur_ids; first=false;
         }
     }
@@ -315,7 +346,10 @@ mod imp {
                 if let Ok(mut g)=TOAST.lock(){
                     if let Some(m)=g.as_mut(){
                         m.retain(|_,at|at.elapsed()<std::time::Duration::from_secs(300));
+                        let dismissed=DISMISSED.lock().ok()
+                            .and_then(|g|g.as_ref().map(|d|d.clone())).unwrap_or_default();
                         for (key,at) in m.iter(){
+                            if dismissed.get(key).map(|d|at<=d).unwrap_or(false){ continue; }
                             let kind=match *key{"qq"=>Kind::Qq,"wechat"=>Kind::Wechat,"wxwork"=>Kind::WxWork,"dingtalk"=>Kind::Dingtalk,_=>Kind::Outlook};
                             active.entry(key).or_insert((Notice{kind,hwnd:0},*at));
                         }
@@ -326,6 +360,9 @@ mod imp {
                 // QQ 根治：QQ 闪烁的是临时聊天/提醒窗，闪完即销毁，旧版按
                 // IsWindow 清除导致通知刚上岛就没了（日志 FLASH qq 抓到了却没生效）。
                 // 改为：切到该应用任一窗口才清除，5 分钟兜底过期。
+                if let Some(k)=fg_kind{
+                    if active.contains_key(k.key()){ clear_kind(k); }
+                }
                 active.retain(|_,(n,at)|{
                     fg_kind!=Some(n.kind) && at.elapsed()<std::time::Duration::from_secs(300)
                 });
