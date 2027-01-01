@@ -48,6 +48,9 @@ windows = { version = "0.58", features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
+    "UI_Notifications",
+    "UI_Notifications_Management",
+    "ApplicationModel",
 ] }
 
 # 瘦身（第 8 条）：Rust 地基的立项理由之一

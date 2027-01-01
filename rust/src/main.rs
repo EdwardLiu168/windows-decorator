@@ -1100,6 +1100,7 @@ impl eframe::App for App {
             self.dismiss_warning();
         }
         // 通知弹簧：新消息胀开（图标缩放过冲+淡入+滑入），消失缩回，不许蹦
+        notify::set_ctx(ctx.clone());
         while let Ok(n)=self.notice_rx.try_recv(){ self.notices=n; }
         {
             let ns=self.active_notices();

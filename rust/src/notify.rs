@@ -92,10 +92,22 @@ pub fn activate_kind(kind: Kind, hwnd: isize) {
         }
         let mut st=(kind,0isize,0i64);
         let _=EnumWindows(Some(cb),LPARAM(&mut st as *mut _ as isize));
-        if st.1!=0 { activate(st.1); } else if IsWindow(h).as_bool() { activate(hwnd); }
+        if st.1!=0 { activate(st.1); }
+        else if IsWindow(h).as_bool() { activate(hwnd); }
+        else if kind==Kind::Outlook {
+            // 新版 Outlook 后台收邮件无窗口：点图标拉起 olk
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            let op:Vec<u16>="open\0".encode_utf16().collect();
+            let f:Vec<u16>="olk.exe\0".encode_utf16().collect();
+            let _=ShellExecuteW(None,windows::core::PCWSTR(op.as_ptr()),
+                windows::core::PCWSTR(f.as_ptr()),windows::core::PCWSTR::null(),
+                windows::core::PCWSTR::null(),SW_SHOWNORMAL);
+        }
     }
 }
 
+pub static WAKE: std::sync::OnceLock<eframe::egui::Context> = std::sync::OnceLock::new();
+pub fn set_ctx(ctx: eframe::egui::Context) { let _ = WAKE.set(ctx); }
 #[cfg(windows)]
 pub fn start(tx: Sender<Vec<Notice>>) {
     std::thread::spawn(move || imp::run(tx));
@@ -172,12 +184,63 @@ mod imp {
             "weixin.exe"|"wechat.exe"=>Some(Kind::Wechat),
             "wxwork.exe"=>Some(Kind::WxWork),
             "dingtalk.exe"|"dingtalkapp.exe"=>Some(Kind::Dingtalk),
-            "outlook.exe"|"olk.exe"|"hxoutlook.exe"|"hxmail.exe"=>Some(Kind::Outlook),
+            "outlook.exe"|"olk.exe"|"olkbg.exe"|"hxoutlook.exe"|"hxmail.exe"=>Some(Kind::Outlook),
             _=>None,
         }
     }
 
+
+    // 通知中心监听（合规）：只看通知来自哪个应用（AUMID），不读标题/内容。
+    // 新版 Outlook 后台 olkBg 收邮件只发系统 toast、从不闪任务栏（日志实证零 FLASH），
+    // QQ toast 也比任务栏闪烁早到——五家统一走这里提速，闪烁作兜底。
+    pub static TOAST: std::sync::Mutex<Option<std::collections::HashMap<&'static str,std::time::Instant>>> =
+        std::sync::Mutex::new(None);
+    fn kind_of_aumid(a:&str)->Option<Kind>{
+        let a=a.to_lowercase();
+        if a.contains("outlook")||a.contains("olk")||a.contains("hxmail") {Some(Kind::Outlook)}
+        else if a.contains("weixin")||a.contains("wechat")&&!a.contains("wxwork") {Some(Kind::Wechat)}
+        else if a.contains("wxwork")||a.contains("wecom") {Some(Kind::WxWork)}
+        else if a.contains("dingtalk") {Some(Kind::Dingtalk)}
+        else if a.contains("tencent")&&(a.contains("qq")||a.contains("tim")) {Some(Kind::Qq)}
+        else {None}
+    }
+    fn toast_thread(){
+        use windows::UI::Notifications::Management::*;
+        use windows::UI::Notifications::*;
+        let listener=match UserNotificationListener::Current(){Ok(l)=>l,Err(e)=>{log(&format!("toast listener err {e}"));return;}};
+        match listener.RequestAccessAsync().and_then(|op|op.get()){
+            Ok(st)=>log(&format!("toast access={st:?}")),
+            Err(e)=>log(&format!("toast access err {e}")),
+        }
+        let mut seen:std::collections::HashSet<u32>=std::collections::HashSet::new();
+        let mut first=true; let mut logged_aumids:std::collections::HashSet<String>=std::collections::HashSet::new();
+        loop{
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let notes=match listener.GetNotificationsAsync(NotificationKinds::Toast).and_then(|op|op.get()){
+                Ok(n)=>n,Err(_)=>continue};
+            let mut cur_ids=std::collections::HashSet::new();
+            if let Ok(iter)=notes.First(){ loop{
+                if let Ok(note)=iter.Current(){
+                    let id=note.Id().unwrap_or(0); cur_ids.insert(id);
+                    let aumid=note.AppInfo().and_then(|a|a.AppUserModelId())
+                        .map(|s|s.to_string()).unwrap_or_default();
+                    if logged_aumids.insert(aumid.clone()){ log(&format!("toast aumid={aumid}")); }
+                    if !first && !seen.contains(&id){
+                        if let Some(k)=kind_of_aumid(&aumid){
+                            log(&format!("toast new kind={}",k.key()));
+                            let mut g=TOAST.lock().unwrap();
+                            g.get_or_insert_with(Default::default).insert(k.key(),std::time::Instant::now());
+                            if let Some(ctx)=WAKE.get(){ctx.request_repaint();}
+                        }
+                    }
+                }
+                if !iter.MoveNext().unwrap_or(false){break;}
+            }}
+            seen=cur_ids; first=false;
+        }
+    }
     pub fn run(tx: Sender<Vec<Notice>>) {
+        std::thread::spawn(toast_thread);
         unsafe {
             let class=wide("WDNotifyHook");
             unsafe extern "system" fn wnd_proc(h:HWND,m:u32,w:WPARAM,l:LPARAM)->LRESULT{
@@ -193,20 +256,26 @@ mod imp {
             let shell_msg=RegisterWindowMessageW(PCWSTR(wide("SHELLHOOK").as_ptr()));
             let mut active:HashMap<&'static str,(Notice,std::time::Instant)>=HashMap::new();
             let mut last_sent:Vec<Notice>=Vec::new();
+            let mut last_enum=std::time::Instant::now()-std::time::Duration::from_secs(1);
+            let mut flash_logged:HashMap<&'static str,std::time::Instant>=HashMap::new();
             loop{
                 // 100ms 超时轮询（QQ 延迟根治：旧 500ms+逐窗查进程名）：切过去即清除该应用提醒
                 let mut msg=MSG::default();
-                let r=MsgWaitForMultipleObjects(None,false,100,QS_ALLINPUT);
+                let r=MsgWaitForMultipleObjects(None,false,50,QS_ALLINPUT);
                 if r==WAIT_OBJECT_0{
                     while PeekMessageW(&mut msg,None,0,0,PM_REMOVE).as_bool(){
                         if msg.message==shell_msg{
-                            if msg.wParam.0==0x8006{log(&format!("shell FLASH proc={:?} kind={:?}",proc_name(HWND(msg.lParam.0 as *mut _)),kind_of(HWND(msg.lParam.0 as *mut _)).map(|k|k.key())));}
-                            // HSHELL_FLASH=0x8006，lParam=闪烁窗口
+                            // HSHELL_FLASH=0x8006，lParam=闪烁窗口；即时入列不等轮询枚举（QQ 延迟根治）
                             if msg.wParam.0==0x8006{
                                 let h=HWND(msg.lParam.0 as *mut _);
                                 if let Some(k)=kind_of(h){
+                                    let now=std::time::Instant::now();
+                                    if flash_logged.get(k.key()).map(|t|now.duration_since(*t)>std::time::Duration::from_secs(5)).unwrap_or(true){
+                                        flash_logged.insert(k.key(),now);
+                                        log(&format!("shell FLASH kind={}",k.key()));
+                                    }
                                     if GetForegroundWindow()!=h{
-                                        active.entry(k.key()).or_insert((Notice{kind:k,hwnd:msg.lParam.0},std::time::Instant::now()));
+                                        active.entry(k.key()).or_insert((Notice{kind:k,hwnd:msg.lParam.0},now));
                                     }
                                 }
                             }
@@ -238,7 +307,20 @@ mod imp {
                     }
                     BOOL(1)
                 }
-                let _=EnumWindows(Some(enum_cb),LPARAM(&mut active as *mut _ as isize));
+                if last_enum.elapsed()>=std::time::Duration::from_millis(500){
+                    last_enum=std::time::Instant::now();
+                    let _=EnumWindows(Some(enum_cb),LPARAM(&mut active as *mut _ as isize));
+                }
+                // 合并通知中心 toast（Outlook 主通道 / QQ 提速）
+                if let Ok(mut g)=TOAST.lock(){
+                    if let Some(m)=g.as_mut(){
+                        m.retain(|_,at|at.elapsed()<std::time::Duration::from_secs(300));
+                        for (key,at) in m.iter(){
+                            let kind=match *key{"qq"=>Kind::Qq,"wechat"=>Kind::Wechat,"wxwork"=>Kind::WxWork,"dingtalk"=>Kind::Dingtalk,_=>Kind::Outlook};
+                            active.entry(key).or_insert((Notice{kind,hwnd:0},*at));
+                        }
+                    }
+                }
                 let fg=GetForegroundWindow();
                 let fg_kind=kind_of(fg);
                 // QQ 根治：QQ 闪烁的是临时聊天/提醒窗，闪完即销毁，旧版按
@@ -251,7 +333,7 @@ mod imp {
                 cur.sort_by_key(|n|n.kind.key());
                 let same=cur.len()==last_sent.len()&&cur.iter().zip(&last_sent)
                     .all(|(a,b)|a.kind==b.kind&&a.hwnd==b.hwnd);
-                if !same{log(&format!("send notices={:?}",cur.iter().map(|n|n.kind.key()).collect::<Vec<_>>()));last_sent=cur.clone();if tx.send(cur).is_err(){return;}}
+                if !same{log(&format!("send notices={:?}",cur.iter().map(|n|n.kind.key()).collect::<Vec<_>>()));last_sent=cur.clone();if tx.send(cur).is_err(){return;} if let Some(ctx)=WAKE.get(){ctx.request_repaint();}}
             }
         }
     }
