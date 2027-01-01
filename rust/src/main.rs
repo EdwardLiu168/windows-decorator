@@ -36,6 +36,7 @@ struct App {
     weather_rx: Option<Receiver<Option<weather::Weather>>>,
     weather_fetched: Option<Instant>,
     media: media::MediaInfo,
+    last_player: Option<media::MediaInfo>,
     media_rx: Receiver<media::MediaInfo>,
     warning_dismissed_session: bool,
     power_ac: Option<bool>,
@@ -87,6 +88,7 @@ struct App {
     sort_btn_rect: Option<Rect>,
     sort_pop_rect: Option<Rect>,
     cap_w_disp: Option<f32>,
+    exp_h_disp: Option<f32>, exp_h_v: f32, player_p: f32, player_v: f32,
     compact_p: f32, compact_v: f32,
     cap_w_v: f32,
     pos_base: f64,
@@ -204,7 +206,15 @@ impl App {
             let mut sent_cover: Vec<u8> = Vec::new();
             loop {
                 let mut info = media::poll_selected(&selected_thread.lock().unwrap().clone());
-                if !info.has_session || info.title.is_empty() {
+                if info.sessions.is_empty() {
+                    // 音乐软件被清掉：立即清播放器（旧版拿 last_info 复活，
+                    // 播放器永远不消失，Edward 实测）
+                    last_info = None;
+                    last_key.clear(); lyric_key.clear();
+                    cover_key.clear(); cover_bytes.clear(); sent_cover.clear();
+                    stale_cover = None;
+                    info = media::MediaInfo::default();
+                } else if !info.has_session || info.title.is_empty() {
                     if let Some(prev) = &last_info {
                         info = prev.clone();
                         info.playing = false;
@@ -370,7 +380,7 @@ impl App {
             weather: None,
             weather_rx: None,
             weather_fetched: None,
-            media: Default::default(),
+            media: Default::default(), last_player: None,
             media_rx,
             warning_dismissed_session: false,
             power_ac: None,
@@ -419,7 +429,7 @@ impl App {
             sort_last: None,
             sort_btn_rect: None,
             sort_pop_rect: None,
-            cap_w_disp: None, compact_p: 0.0, compact_v: 0.0,
+            cap_w_disp: None, exp_h_disp: None, exp_h_v: 0.0, player_p: 0.0, player_v: 0.0, compact_p: 0.0, compact_v: 0.0,
             cap_w_v: 0.0,
             pos_base: 0.0,
             pos_at: None,
@@ -1045,6 +1055,9 @@ impl eframe::App for App {
             // 歌词偏移若直接用报告位置就是 400ms 一跳的 PPT
             self.pos_base = m.position_secs;
             self.pos_at = Some(now);
+            if m.has_session && !m.title.is_empty() {
+                let mut g=m.clone(); g.cover=Vec::new(); self.last_player=Some(g);
+            }
             self.media = m;
         }
         if self.media.playing {
@@ -1307,6 +1320,35 @@ impl eframe::App for App {
             .unwrap_or_else(|| self.capsule_width(ctx));
         let exp_h = self.anim_exp_h
             .unwrap_or_else(|| if self.page == Page::Main { self.main_height() } else { DETAIL_H });
+        // 播放器出现/消失动画：player_p 弹簧驱动淡入淡出+高度弹簧收缩，
+        // 音乐软件清掉时大岛高度果冻缩回，不许硬切（Edward 铁律全动画）
+        {
+            let has_player = self.media.has_session && !self.media.title.is_empty();
+            let tgt = if has_player {1.0} else {0.0};
+            let mut rem=spring_dt;
+            while rem>0.0{let h=rem.min(1.0/480.0);
+                let f=stiffness*(tgt-self.player_p)-damping*self.player_v;
+                self.player_v+=f*h; self.player_p+=self.player_v*h; rem-=h;}
+            if (self.player_p-tgt).abs()<0.002 && self.player_v.abs()<0.03 {
+                self.player_p=tgt; self.player_v=0.0;
+            } else { ctx.request_repaint(); }
+        }
+        // 大岛高度弹簧：播放器消失/出现、选择器增减改高时平滑伸缩
+        let exp_h = if animating {
+            self.exp_h_disp = Some(exp_h); self.exp_h_v = 0.0; exp_h
+        } else {
+            let mut disp = self.exp_h_disp.unwrap_or(exp_h);
+            if (disp-exp_h).abs()>0.5 || self.exp_h_v.abs()>1.0 {
+                let mut rem=spring_dt;
+                while rem>0.0{let h=rem.min(1.0/480.0);
+                    let f=stiffness*(exp_h-disp)-damping*self.exp_h_v;
+                    self.exp_h_v+=f*h; disp+=self.exp_h_v*h; rem-=h;}
+                if (disp-exp_h).abs()<0.5 && self.exp_h_v.abs()<8.0 {
+                    disp=exp_h; self.exp_h_v=0.0;
+                } else { ctx.request_repaint(); }
+            } else { disp=exp_h; self.exp_h_v=0.0; }
+            self.exp_h_disp=Some(disp); disp
+        };
         // 胶囊宽度弹簧：歌词换行/预警/通知/天气变化改宽时平滑伸缩不跳变，
         // 参数与展开弹簧同套（刚度/阻尼随弹性）；展开动画期间用冻结宽不参与
         let capsule_w = if animating {
@@ -1678,7 +1720,7 @@ fn animating_check(p: f32, target: f32) -> bool { (p - target).abs() > 0.001 }
 impl App {
     fn active_notices(&self) -> Vec<notify::Notice> {
         if !self.s.notify_enabled || self.s.dnd { return Vec::new(); }
-        self.notices.iter().copied().filter(|n| !self.dismissed_kinds.contains(&n.kind)).filter(|n| match n.kind {
+        self.notices.iter().cloned().filter(|n| !self.dismissed_kinds.contains(&n.kind)).filter(|n| match n.kind {
             notify::Kind::Qq => self.s.notify_qq,
             notify::Kind::Wechat => self.s.notify_wechat,
             notify::Kind::WxWork => self.s.notify_wxwork,
@@ -1698,8 +1740,18 @@ impl App {
         let slide = -16.0 * (1.0 - alpha);
         let cy = cy0 + 6.0 * (1.0 - alpha);
         let n = ns.len().max(1) as f32;
-        let text = "· 新消息";
-        let tw = text_w(&p, text, bold(14.0));
+        // 发送者名字（只名字不内容）：单应用「· 名字 · 新消息」，多应用名字并列；
+        // 截断省略+布局约束：文字宽封顶，图标先保底，绝不溢出岛边界
+        let raw_text = if self.s.notify_show_sender {
+            let names: Vec<&str> = ns.iter().map(|n| n.sender.as_str())
+                .filter(|x| !x.is_empty()).collect();
+            if names.is_empty() { "· 新消息".to_string() }
+            else if names.len() == 1 { format!("· {} · 新消息", names[0]) }
+            else { format!("· {}", names.join("、")) }
+        } else { "· 新消息".to_string() };
+        let max_tw = (avail - n * 22.0 - 14.0).clamp(56.0, 280.0);
+        let text = ellipsize(&p, &raw_text, bold(14.0), max_tw);
+        let tw = text_w(&p, &text, bold(14.0));
         // 文字放得下才显示；图标尺寸按可用宽缩放，下限 16
         // 文字随可用宽连续淡入淡出并连续让位，禁止阈值翻转导致图标尺寸跳变/卡住
         let text_alpha = ((avail - (n * (max_size + 6.0) + 6.0)) / (tw + 8.0)).clamp(0.0, 1.0);
@@ -1745,8 +1797,9 @@ impl App {
                     egui::StrokeKind::Outside);
             }
             if resp.clicked() { self.notice_click_at = Some(Instant::now());
-                // Edward 定：QQ 图标点击不跳转（选窗总选错），右键消除保留；其他应用照常跳转
-                if ntc.kind != notify::Kind::Qq { notify::activate_kind(ntc.kind, ntc.hwnd); } }
+                // Edward 定：QQ/微信/企微/钉钉图标点击都不打开，只留 Outlook 跳转；
+                // 右键消除保留
+                if ntc.kind == notify::Kind::Outlook { notify::activate_kind(ntc.kind, ntc.hwnd); } }
             if resp.secondary_clicked() {
                 // 右键消除：图标缩小淡出 ghost 动画，消息清除不跳转
                 self.notice_click_at = Some(Instant::now());
@@ -1758,7 +1811,7 @@ impl App {
             x += size + 6.0;
         }
         if show_text {
-            p.text(pos2(x + 2.0, cy), Align2::LEFT_CENTER, text,
+            p.text(pos2(x + 2.0, cy), Align2::LEFT_CENTER, &text,
                    bold(14.0), Color32::from_rgba_unmultiplied(255,255,255,(255.0*alpha*text_alpha) as u8));
         }
     }
@@ -1799,7 +1852,15 @@ impl App {
         let clock = format!("{:02}:{:02}", d.hour, d.minute);
         let ns = self.active_notices();
         if !ns.is_empty() {
-            return (44.0 + ns.len() as f32 * 32.0 + text_w(&p, "· 新消息", bold(14.0))).clamp(210.0, 520.0);
+            let label = if self.s.notify_show_sender {
+                let names: Vec<&str> = ns.iter().map(|n| n.sender.as_str())
+                    .filter(|x| !x.is_empty()).collect();
+                if names.is_empty() { "· 新消息".to_string() }
+                else if names.len() == 1 { format!("· {} · 新消息", names[0]) }
+                else { format!("· {}", names.join("、")) }
+            } else { "· 新消息".to_string() };
+            let tw = text_w(&p, &label, bold(14.0)).min(280.0);
+            return (44.0 + ns.len() as f32 * 32.0 + tw).clamp(210.0, 520.0);
         }
         let mut w = 36.0 + text_w(&p, &clock, digits(15.0));
         if let Some(warn) = self.warning_active() {
@@ -2150,11 +2211,17 @@ impl App {
         let mut y = content.min.y + 60.0;
 
         // 播放器一行（有音乐才显示，第 4 条）
-        if self.media.has_session && !self.media.title.is_empty() {
+        let has_player = self.media.has_session && !self.media.title.is_empty();
+        if has_player || self.player_p > 0.02 {
+            // 消失动画：清掉音乐软件后用幽灵行淡出，高度/卡片随 player_p 滑移
+            let mut pm: media::MediaInfo = if has_player { self.media.clone() }
+                else if let Some(g) = &self.last_player { g.clone() } else { self.media.clone() };
+            pm.cover = Vec::new(); // 封面走纹理缓存，克隆不带字节防每帧拷贝
+            ui.set_opacity(self.player_p.clamp(0.0,1.0));
             let row = Rect::from_min_size(pos2(content.min.x + 4.0, y), vec2(content.width() - 8.0, 64.0));
             let cover = Rect::from_min_size(row.min, vec2(64.0, 64.0));
             p.rect_filled(cover, Rounding::same(12), Color32::from_rgba_unmultiplied(255, 255, 255, 46));
-            if !self.media.cover.is_empty() {
+            if has_player && !self.media.cover.is_empty() {
                 let key = format!("cover-{}", self.cover_hash);
                 if self.textures.contains_key(&key) {
                     self.draw_tex(ui, cover, &key, "");
@@ -2175,12 +2242,12 @@ impl App {
                 draw_note(&p, cover.center(), 30.0, accent);
             }
             // 应用徽标（真实图标，C# AppBadge 22px 右下 -5 偏移）
-            let badge = if self.media.app.to_lowercase().contains("qqmusic") {
+            let badge = if pm.app.to_lowercase().contains("qqmusic") {
                 Some(("badge-qq", assets::ICON_QQMUSIC))
-            } else if self.media.app.to_lowercase().contains("cloudmusic")
-                || self.media.app.to_lowercase().contains("netease") {
+            } else if pm.app.to_lowercase().contains("cloudmusic")
+                || pm.app.to_lowercase().contains("netease") {
                 Some(("badge-netease", assets::ICON_NETEASE))
-            } else if self.media.app.to_lowercase().contains("kugou") {
+            } else if pm.app.to_lowercase().contains("kugou") {
                 Some(("badge-kugou", assets::ICON_KUGOU))
             } else { None };
             if let Some((k, b64)) = badge {
@@ -2193,14 +2260,14 @@ impl App {
             let avail = text_right - tx;
             // 歌名跑马灯：切歌/展开重置相位、首停 0.8s（旧版用全局时钟，
             // 打开瞬间歌名头已滚出左界，看起来左截断；对齐 C# SetMarqueeText）
-            let tkey = format!("{}|{}", self.media.title, self.media.artist);
+            let tkey = format!("{}|{}", pm.title, pm.artist);
             if self.title_key != tkey {
                 self.title_key = tkey;
                 self.title_since = time;
             }
             let title_clip = Rect::from_min_max(pos2(tx, row.min.y), pos2(text_right, row.min.y + 24.0));
             let pc = p.with_clip_rect(title_clip);
-            let tw = text_w(&pc, &self.media.title, bold(17.0));
+            let tw = text_w(&pc, &pm.title, bold(17.0));
             let off = if tw > avail && avail > 24.0 {
                 let cycle = 0.8 + (tw + 32.0) as f64 / 40.0;
                 let phase = (time - self.title_since).max(0.0) % cycle;
@@ -2210,30 +2277,30 @@ impl App {
             if avail > 24.0 {
                 for k in 0..if tw > avail { 2 } else { 1 } {
                     pc.text(pos2(tx + off + k as f32 * (tw + 32.0), row.min.y + 12.0),
-                            Align2::LEFT_CENTER, &self.media.title, bold(17.0), Color32::WHITE);
+                            Align2::LEFT_CENTER, &pm.title, bold(17.0), Color32::WHITE);
                 }
             }
             // 歌手 clip+省略号（C# CharacterEllipsis；旧版未裁剪压到控制按钮）
             let artist_clip = Rect::from_min_max(
                 pos2(tx, row.min.y + 24.0), pos2(text_right, row.min.y + 42.0));
             let apc = p.with_clip_rect(artist_clip);
-            let artist = ellipsize(&apc, &self.media.artist, font(12.0), avail);
+            let artist = ellipsize(&apc, &pm.artist, font(12.0), avail);
             apc.text(pos2(tx, row.min.y + 33.0), Align2::LEFT_CENTER, artist,
                      font(12.0), Color32::from_rgba_unmultiplied(255, 255, 255, 153));
             // 歌词行：有歌词显示歌词；确认无歌词才显示纯音乐文案（只在展开页，
             // 不进胶囊）；加载中空白（对齐 C#）
-            let lyric = if !self.media.lyric.is_empty() {
-                self.media.lyric.clone()
-            } else if self.media.lyric_no_lyrics {
+            let lyric = if !pm.lyric.is_empty() {
+                pm.lyric.clone()
+            } else if pm.lyric_no_lyrics {
                 "纯音乐 / 暂无歌词".to_string()
             } else { String::new() };
             let lclip = Rect::from_min_max(pos2(tx, row.min.y + 42.0),
                                            pos2(text_right, row.min.y + 64.0));
             let lpc = p.with_clip_rect(lclip);
             let lw2 = text_w(&lpc, &lyric, font(self.s.lyric_font_size));
-            let loff = if lw2 > lclip.width() && !self.media.lyric.is_empty() {
-                let span = (self.media.lyric_next - self.media.lyric_start).max(1.0);
-                let elapsed = (self.media.position_secs - self.media.lyric_start - 0.8).max(0.0);
+            let loff = if lw2 > lclip.width() && !pm.lyric.is_empty() {
+                let span = (pm.lyric_next - pm.lyric_start).max(1.0);
+                let elapsed = (pm.position_secs - pm.lyric_start - 0.8).max(0.0);
                 let prog = (elapsed / (span - 0.8).max(0.5)).clamp(0.0, 1.0) as f32;
                 -(lw2 - lclip.width()) * prog
             } else { 0.0 };
@@ -2241,7 +2308,7 @@ impl App {
                    font(self.s.lyric_font_size),
                    self.album_accent.unwrap_or(Color32::from_rgb(0x7D, 0xD3, 0xFC)));
             // 控制键：上一首/播放暂停/下一首/词（52 列宽，第 2/3/28 条对齐）
-            let kinds = ["prev", if self.media.playing { "pause" } else { "play" }, "next"];
+            let kinds = ["prev", if pm.playing { "pause" } else { "play" }, "next"];
             for i in 0..3 {
                 let c = pos2(row.max.x - 186.0 + i as f32 * 48.0, row.center().y);
                 let r = Rect::from_center_size(c, vec2(48.0, 48.0));
@@ -2268,11 +2335,11 @@ impl App {
                 self.s.lyric_on_island = !self.s.lyric_on_island;
                 self.s.save();
             }
-            y += 64.0;
+            y += 64.0 * self.player_p.clamp(0.0,1.0);
             // 多音乐选择器（第 4 条）：多个音乐 App 时出 chips，点选锁定
-            if self.media.sessions.len() > 1 {
+            if pm.sessions.len() > 1 {
                 let mut cx = content.min.x + 4.0;
-                for (app_id, playing) in self.media.sessions.clone() {
+                for (app_id, playing) in pm.sessions.clone() {
                     let label = format!("{}{}", media::friendly_app(&app_id),
                                         if playing { " ♪" } else { "" });
                     let label = label.replace('♪', "·播放中");
@@ -2280,7 +2347,7 @@ impl App {
                     let r = Rect::from_min_size(pos2(cx, y + 4.0), vec2(wchip, 24.0));
                     let resp = ui.interact(r, egui::Id::new(("music-sel", &app_id)), Sense::click());
                     let selected = self.s.selected_music_app == app_id
-                        || (self.s.selected_music_app.is_empty() && app_id == self.media.app);
+                        || (self.s.selected_music_app.is_empty() && app_id == pm.app);
                     p.rect_filled(r, Rounding::same(12),
                         if selected { with_alpha(accent, 0.4) }
                         else { Color32::from_rgba_unmultiplied(255, 255, 255, 26) });
@@ -2293,8 +2360,9 @@ impl App {
                     }
                     cx += wchip + 8.0;
                 }
-                y += 30.0;
+                y += 30.0 * self.player_p.clamp(0.0,1.0);
             }
+            ui.set_opacity(1.0);
         }
 
         // 天气 / 资源卡片（C# Card: #1AFFFFFF r14 padding12,7; Label11 Value13）
@@ -3131,6 +3199,7 @@ impl App {
                 changed |= toggle_row(ui, "企业微信新消息", accent, &mut s.notify_wxwork);
                 changed |= toggle_row(ui, "钉钉新消息", accent, &mut s.notify_dingtalk);
                 changed |= toggle_row(ui, "Outlook 新邮件", accent, &mut s.notify_outlook);
+                changed |= toggle_row(ui, "显示发送者名字", accent, &mut s.notify_show_sender);
             }
             section(ui, "输入法");
             changed |= toggle_row(ui, "中英切换指示（Shift 时显示）", accent, &mut s.ime_indicator);

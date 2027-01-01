@@ -36,6 +36,7 @@ pub fn poll_selected(selected: &str) -> MediaInfo {
             info.sessions.push((id, playing));
         }
     }
+    if info.sessions.is_empty() { return info; } // 无音乐软件=无播放器，不拿浏览器会话顶替
     let session = all.iter()
         .find(|x| !selected.is_empty()
             && x.SourceAppUserModelId().map(|v| v.to_string()).unwrap_or_default() == selected)
