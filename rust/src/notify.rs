@@ -17,6 +17,8 @@ pub struct Notice { pub kind: Kind, pub hwnd: isize }
 pub fn start(_tx: Sender<Vec<Notice>>) {}
 #[cfg(not(windows))]
 pub fn activate(_hwnd: isize) {}
+#[cfg(not(windows))]
+pub fn activate_kind(_kind: Kind, _hwnd: isize) {}
 
 #[cfg(windows)]
 pub fn activate(hwnd: isize) {
@@ -66,6 +68,31 @@ pub fn activate(hwnd: isize) {
         }
         let _ = AttachThreadInput(cur, tgt_tid, false);
         let _ = AttachThreadInput(cur, fg_tid, false);
+    }
+}
+
+#[cfg(windows)]
+pub fn activate_kind(kind: Kind, hwnd: isize) {
+    use windows::Win32::Foundation::*;
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    unsafe {
+        let h=HWND(hwnd as *mut _);
+        if IsWindow(h).as_bool() && IsWindowVisible(h).as_bool() { activate(hwnd); return; }
+        // QQ 闪烁窗是临时窗常已销毁/隐藏：按进程名找该应用最大可见主窗跳转
+        unsafe extern "system" fn cb(w:HWND,l:LPARAM)->BOOL{
+            let st=&mut *(l.0 as *mut (Kind,isize,i64));
+            if IsWindowVisible(w).as_bool() && imp::kind_of_pub(w)==Some(st.0) {
+                let mut r=RECT::default();
+                if GetWindowRect(w,&mut r).is_ok() {
+                    let area=((r.right-r.left) as i64)*((r.bottom-r.top) as i64);
+                    if area>st.2 { st.1=w.0 as isize; st.2=area; }
+                }
+            }
+            BOOL(1)
+        }
+        let mut st=(kind,0isize,0i64);
+        let _=EnumWindows(Some(cb),LPARAM(&mut st as *mut _ as isize));
+        if st.1!=0 { activate(st.1); } else if IsWindow(h).as_bool() { activate(hwnd); }
     }
 }
 
@@ -128,6 +155,7 @@ mod imp {
         static KIND_CACHE: std::cell::RefCell<HashMap<u32,Option<Kind>>> =
             std::cell::RefCell::new(HashMap::new());
     }
+    pub fn kind_of_pub(hwnd: HWND) -> Option<Kind> { kind_of(hwnd) }
     fn kind_of(hwnd: HWND) -> Option<Kind> {
         let mut pid=0u32;
         unsafe { GetWindowThreadProcessId(hwnd,Some(&mut pid)); }
@@ -163,7 +191,7 @@ mod imp {
                 Ok(h)=>h,Err(_)=>return};
             log(&format!("hook window ok register={:?}",RegisterShellHookWindow(hwnd).as_bool()));
             let shell_msg=RegisterWindowMessageW(PCWSTR(wide("SHELLHOOK").as_ptr()));
-            let mut active:HashMap<&'static str,Notice>=HashMap::new();
+            let mut active:HashMap<&'static str,(Notice,std::time::Instant)>=HashMap::new();
             let mut last_sent:Vec<Notice>=Vec::new();
             loop{
                 // 100ms 超时轮询（QQ 延迟根治：旧 500ms+逐窗查进程名）：切过去即清除该应用提醒
@@ -178,7 +206,7 @@ mod imp {
                                 let h=HWND(msg.lParam.0 as *mut _);
                                 if let Some(k)=kind_of(h){
                                     if GetForegroundWindow()!=h{
-                                        active.insert(k.key(),Notice{kind:k,hwnd:msg.lParam.0});
+                                        active.entry(k.key()).or_insert((Notice{kind:k,hwnd:msg.lParam.0},std::time::Instant::now()));
                                     }
                                 }
                             }
@@ -188,7 +216,7 @@ mod imp {
                 }
                 // 兜底轮询：QQ/微信标题未读标记（只判有无，不读/不记内容）
                 unsafe extern "system" fn enum_cb(h:HWND,l:LPARAM)->BOOL{
-                    let active=&mut *(l.0 as *mut HashMap<&'static str,Notice>);
+                    let active=&mut *(l.0 as *mut HashMap<&'static str,(Notice,std::time::Instant)>);
                     if let Some(k)=kind_of(h){
                         let mut buf=[0u16;512];
                         let n=GetWindowTextW(h,&mut buf);
@@ -203,22 +231,25 @@ mod imp {
                                 if !active.contains_key(k.key()){
                                     log(&format!("fallback kind={} unread={unread} flashing={flashing}",k.key()));
                                 }
-                                active.insert(k.key(),Notice{kind:k,hwnd:h.0 as isize});
+                                active.entry(k.key()).or_insert((Notice{kind:k,hwnd:h.0 as isize},std::time::Instant::now()));
                             } }
                     }
                     BOOL(1)
                 }
                 let _=EnumWindows(Some(enum_cb),LPARAM(&mut active as *mut _ as isize));
                 let fg=GetForegroundWindow();
-                active.retain(|_,n|{
-                    let h=HWND(n.hwnd as *mut _);
-                    IsWindow(h).as_bool() && h!=fg
+                let fg_kind=kind_of(fg);
+                // QQ 根治：QQ 闪烁的是临时聊天/提醒窗，闪完即销毁，旧版按
+                // IsWindow 清除导致通知刚上岛就没了（日志 FLASH qq 抓到了却没生效）。
+                // 改为：切到该应用任一窗口才清除，5 分钟兜底过期。
+                active.retain(|_,(n,at)|{
+                    fg_kind!=Some(n.kind) && at.elapsed()<std::time::Duration::from_secs(300)
                 });
-                let mut cur:Vec<Notice>=active.values().copied().collect();
+                let mut cur:Vec<Notice>=active.values().map(|(n,_)|*n).collect();
                 cur.sort_by_key(|n|n.kind.key());
                 let same=cur.len()==last_sent.len()&&cur.iter().zip(&last_sent)
                     .all(|(a,b)|a.kind==b.kind&&a.hwnd==b.hwnd);
-                if !same{last_sent=cur.clone();if tx.send(cur).is_err(){return;}}
+                if !same{log(&format!("send notices={:?}",cur.iter().map(|n|n.kind.key()).collect::<Vec<_>>()));last_sent=cur.clone();if tx.send(cur).is_err(){return;}}
             }
         }
     }

@@ -118,7 +118,7 @@ struct App {
     page_anim_at: Option<Instant>,
     page_dir: f32,
     mode_cache: Option<(system::DisplayMode, Instant)>,
-    notices: Vec<notify::Notice>,
+    notices: Vec<notify::Notice>, last_notices: Vec<notify::Notice>,
     dnd_p: f32, dnd_v: f32, dnd_last: Option<Instant>,
     notice_rx: Receiver<Vec<notify::Notice>>,
 }
@@ -420,7 +420,7 @@ impl App {
             page_anim_at: None,
             page_dir: 1.0,
             mode_cache: None,
-            notices: Vec::new(), dnd_p: 0.0, dnd_v: 0.0, dnd_last: None,
+            notices: Vec::new(), last_notices: Vec::new(), dnd_p: 0.0, dnd_v: 0.0, dnd_last: None,
             notice_rx: { let (tx,rx)=channel(); notify::start(tx); rx },
         }
     }
@@ -1102,6 +1102,7 @@ impl eframe::App for App {
         while let Ok(n)=self.notice_rx.try_recv(){ self.notices=n; }
         {
             let ns=self.active_notices();
+            if !ns.is_empty() { self.last_notices=ns.clone(); }
             let key=ns.iter().map(|n|n.kind.key()).collect::<Vec<_>>().join(",");
             if key!=self.notice_key {
                 if !key.is_empty() && !key.split(',').all(|k| self.notice_key.split(',').any(|o|o==k)) {
@@ -1489,15 +1490,7 @@ impl eframe::App for App {
                 if compact && self.power_notice.is_some() {
                     self.draw_power_notice_overlay(ui, island);
                 }
-                if self.expanded && !self.active_notices().is_empty() {
-                    // 融入大岛顶部空区（顶栏与内容之间），无药丸底无黑边，
-                    // 随 notice_p 弹簧淡入滑入，像岛自己长出来的
-                    let ns = self.active_notices();
-                    let w = 44.0 + ns.len() as f32 * 32.0 + 76.0;
-                    let row = Rect::from_center_size(
-                        pos2(island.center().x, island.min.y + 53.0), vec2(w, 32.0));
-                    self.draw_notices_row(ui, row, &ns);
-                }
+                // 大岛通知已融入顶栏：时间左移+通知在顶栏空区弹出（top_center）
                 if !self.s.first_run_done && self.expanded {
                     self.draw_first_run(ui, island);
                 }
@@ -1520,16 +1513,27 @@ impl App {
     }
     /// 左边排图标，右边「· 新消息」；图标等比缩放完整显示不截断，点图标跳转
     fn draw_notices_row(&mut self, ui: &mut egui::Ui, island: Rect, ns: &[notify::Notice]) {
+        self.draw_notices_at(ui, island.min.x + 16.0, island.center().y, island.width() - 24.0, ns);
+    }
+    /// 通知行：图标+「· 新消息」，总宽约束在 avail 内，多应用自动缩图标/省略文字不溢出
+    fn draw_notices_at(&mut self, ui: &mut egui::Ui, x0: f32, cy0: f32, avail: f32, ns: &[notify::Notice]) {
         let p = ui.painter().clone();
         let np = self.notice_p.clamp(-0.08, 1.18);
         let alpha = np.clamp(0.0, 1.0);
         let slide = -16.0 * (1.0 - alpha);
-        let cy = island.center().y + 6.0 * (1.0 - alpha);
-        let size = ((island.height() - 14.0).clamp(18.0, 30.0)) * (0.55 + 0.45 * np.max(0.0));
-        let mut x = island.min.x + 16.0 + slide;
-        for n in ns {
+        let cy = cy0 + 6.0 * (1.0 - alpha);
+        let n = ns.len().max(1) as f32;
+        let text = "· 新消息";
+        let tw = text_w(&p, text, bold(14.0));
+        // 文字放得下才显示；图标尺寸按可用宽缩放，下限 16
+        let show_text = avail >= n * 24.0 + tw + 10.0;
+        let text_reserve = if show_text { tw + 8.0 } else { 0.0 };
+        let size = (((avail - text_reserve) / n) - 6.0).clamp(16.0, 30.0)
+            * (0.55 + 0.45 * np.max(0.0));
+        let mut x = x0 + slide;
+        for ntc in ns {
             let rect = Rect::from_center_size(pos2(x + size/2.0, cy), vec2(size, size));
-            let (key, b64) = match n.kind {
+            let (key, b64) = match ntc.kind {
                 notify::Kind::Qq => ("notify-qq", assets::ICON_NOTIFY_QQ),
                 notify::Kind::Wechat => ("notify-wechat", assets::ICON_NOTIFY_WECHAT),
                 notify::Kind::WxWork => ("notify-wxwork", assets::ICON_NOTIFY_WXWORK),
@@ -1545,11 +1549,14 @@ impl App {
                     Stroke::new(1.5, Color32::from_rgba_unmultiplied(255,255,255,120)),
                     egui::StrokeKind::Outside);
             }
-            if resp.clicked() { self.notice_click_at = Some(Instant::now()); notify::activate(n.hwnd); }
+            if resp.clicked() { self.notice_click_at = Some(Instant::now());
+                notify::activate_kind(ntc.kind, ntc.hwnd); }
             x += size + 6.0;
         }
-        p.text(pos2(x + 2.0, cy), Align2::LEFT_CENTER, "· 新消息",
-               bold(14.0), Color32::from_rgba_unmultiplied(255,255,255,(255.0*alpha) as u8));
+        if show_text {
+            p.text(pos2(x + 2.0, cy), Align2::LEFT_CENTER, text,
+                   bold(14.0), Color32::from_rgba_unmultiplied(255,255,255,(255.0*alpha) as u8));
+        }
     }
     /// 最大化紧凑胶囊（第 29 条）：天气图标 + 时间
     fn draw_compact(&mut self, ui: &mut egui::Ui, island: Rect) {
@@ -1826,6 +1833,27 @@ impl App {
 
     fn top_center(&mut self, ui: &mut egui::Ui, content: Rect, cy: f32, d: &calendar::DateTime) {
         let p = ui.painter().clone();
+        let clock = format!("{:02}:{:02}", d.hour, d.minute);
+        let clock_w = text_w(&p, &clock, digits(15.0));
+        // 大岛通知：有消息时时间弹簧左移，通知在顶栏空区（时间右侧）弹簧弹出；
+        // 消失时时间弹簧滑回、通知淡出缩回，一切同 notice_p 弹簧连续
+        let ns = self.active_notices();
+        let show_ns = if !ns.is_empty() { ns.clone() } else { self.last_notices.clone() };
+        if !show_ns.is_empty() && self.notice_p > 0.02 {
+            let n = show_ns.len() as f32;
+            // 顶栏空区可用宽：左天气区与右日期/电量区之间，约束不溢出
+            let avail = (content.width() - 300.0).max(90.0);
+            let notice_w = (n * 32.0 + 76.0).min(avail);
+            let gap = 18.0;
+            let total = clock_w + gap + notice_w;
+            let e = self.notice_p.clamp(0.0, 1.0);
+            let ease = e * e * (3.0 - 2.0 * e);
+            let time_cx = content.center().x - (total / 2.0 - clock_w / 2.0) * ease;
+            p.text(pos2(time_cx, cy), Align2::CENTER_CENTER, &clock, digits(15.0), Color32::WHITE);
+            let nx = time_cx + clock_w / 2.0 + gap;
+            self.draw_notices_at(ui, nx, cy, notice_w, &show_ns);
+            return;
+        }
         if let Some((notice, at)) = self.power_notice.clone() {
             let t = at.elapsed().as_secs_f32();
             let alpha = (t / 0.25).clamp(0.0, 1.0) * if t > 3.2 { ((3.5 - t) / 0.3).clamp(0.0, 1.0) } else { 1.0 };
@@ -1844,7 +1872,7 @@ impl App {
             ui.set_opacity(1.0);
         } else {
             p.text(pos2(content.center().x, cy), Align2::CENTER_CENTER,
-                   format!("{:02}:{:02}", d.hour, d.minute), digits(15.0), Color32::WHITE);
+                   clock, digits(15.0), Color32::WHITE);
         }
     }
 
