@@ -119,6 +119,7 @@ struct App {
     page_dir: f32,
     mode_cache: Option<(system::DisplayMode, Instant)>,
     notices: Vec<notify::Notice>, last_notices: Vec<notify::Notice>,
+    notice_icon_rects: Vec<Rect>,
     dnd_p: f32, dnd_v: f32, dnd_last: Option<Instant>,
     notice_rx: Receiver<Vec<notify::Notice>>,
 }
@@ -420,7 +421,7 @@ impl App {
             page_anim_at: None,
             page_dir: 1.0,
             mode_cache: None,
-            notices: Vec::new(), last_notices: Vec::new(), dnd_p: 0.0, dnd_v: 0.0, dnd_last: None,
+            notices: Vec::new(), last_notices: Vec::new(), notice_icon_rects: Vec::new(), dnd_p: 0.0, dnd_v: 0.0, dnd_last: None,
             notice_rx: { let (tx,rx)=channel(); notify::start(tx); rx },
         }
     }
@@ -1291,7 +1292,9 @@ impl eframe::App for App {
         // 点胶囊展开走全局判定兜底（穿透竞态时 egui 收不到点击，不能点不开）：
         // 按下记位置，松开位移<6px 才算点击展开，拖拽移位不误展开（50 条）
         if global_clicked && island_visible && pointer_in_island && !self.expanded {
-            let had = !self.active_notices().is_empty();
+            // Edward 定：小岛有消息时点图标跳转，点别处展开大岛
+            let had = global_pointer.map(|pp|
+                self.notice_icon_rects.iter().any(|r| r.contains(pp))).unwrap_or(false);
             self.capsule_press = global_pointer.map(|pp| (pp, now, had));
         }
         if !left {
@@ -1305,10 +1308,9 @@ impl eframe::App for App {
                     // 25/39：胶囊有预警时点击直达天气页并关闭预警。
                     // 必须在这里判——全局兜底先于 Area 点击处理展开，
                     // 旧版只在 Area 里关预警，展开后 !expanded 不成立，永远关不掉
-                    if press_had_notice || !self.active_notices().is_empty() {
-                        // 点通知只跳转不展开：按下时有通知即锁定，
-                        // 跳转后通知被清也不能误判成普通胶囊点击展开
-                    } else if self.warning_active().is_some() {
+                    if press_had_notice {
+                        // 点在通知图标上：只跳转不展开（图标点击已处理跳转）
+                    } else if self.warning_active().is_some() && self.active_notices().is_empty() {
                         self.dismiss_warning();
                         self.set_expanded(true);
                         self.goto_page(Page::Weather);
@@ -1381,7 +1383,7 @@ impl eframe::App for App {
 
                 // 悬停展开（第 30 条）：280ms 展开，移开 650ms 收起，设置页不误收
                 if self.s.expand_mode == "hover" {
-                    if inside && !self.expanded && self.active_notices().is_empty()
+                    if inside && !self.expanded
                         && self.notice_click_at.map(|t|t.elapsed()>Duration::from_millis(900)).unwrap_or(true) {
                         let since = *self.hover_since.get_or_insert(now);
                         if now.duration_since(since) > Duration::from_millis(280) {
@@ -1418,9 +1420,8 @@ impl eframe::App for App {
                     if let Some(pp) = pointer {
                         if island.contains(pp) {
                             if !self.expanded && self.drag_moved <= 6.0
-                                && self.active_notices().is_empty()
-                                && self.notice_click_at.map(|t|t.elapsed()>Duration::from_millis(900)).unwrap_or(true) {
-                                if self.warning_active().is_some() {
+                                && !self.notice_icon_rects.iter().any(|r| r.contains(pp)) {
+                                if self.warning_active().is_some() && self.active_notices().is_empty() {
                                     self.dismiss_warning();
                                     self.set_expanded(true);
                                     self.goto_page(Page::Weather);
@@ -1531,6 +1532,7 @@ impl App {
         let size = (((avail - text_reserve) / n) - 6.0).clamp(16.0, 30.0)
             * (0.55 + 0.45 * np.max(0.0));
         let mut x = x0 + slide;
+        self.notice_icon_rects.clear();
         for ntc in ns {
             let rect = Rect::from_center_size(pos2(x + size/2.0, cy), vec2(size, size));
             let (key, b64) = match ntc.kind {
@@ -1543,6 +1545,7 @@ impl App {
             ui.set_opacity(alpha);
             self.draw_tex(ui, rect, key, b64);
             ui.set_opacity(1.0);
+            self.notice_icon_rects.push(rect.expand(4.0));
             let resp = ui.interact(rect.expand(3.0), egui::Id::new(key), Sense::click());
             if resp.hovered() {
                 p.rect_stroke(rect.expand(2.0), Rounding::same(8),
