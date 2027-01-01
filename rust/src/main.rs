@@ -1745,7 +1745,8 @@ impl App {
                     egui::StrokeKind::Outside);
             }
             if resp.clicked() { self.notice_click_at = Some(Instant::now());
-                notify::activate_kind(ntc.kind, ntc.hwnd); }
+                // Edward 定：QQ 图标点击不跳转（选窗总选错），右键消除保留；其他应用照常跳转
+                if ntc.kind != notify::Kind::Qq { notify::activate_kind(ntc.kind, ntc.hwnd); } }
             if resp.secondary_clicked() {
                 // 右键消除：图标缩小淡出 ghost 动画，消息清除不跳转
                 self.notice_click_at = Some(Instant::now());
