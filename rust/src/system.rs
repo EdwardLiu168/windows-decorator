@@ -337,6 +337,60 @@ pub mod imp {
             Some(n.clamp(0, 100) as u8)
         }
     }
+
+    /// 99: GUI exe 的 eprintln 根本看不见，旧诊断等于没诊断。
+    /// 亮度日志落 %AppData%\WindowsDecorator\brightness.log，可回读定位。
+    fn blog(msg: &str) {
+        eprintln!("[brightness] {msg}");
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let dir = std::path::Path::new(&appdata).join("WindowsDecorator");
+            let _ = std::fs::create_dir_all(&dir);
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
+                .open(dir.join("brightness.log")) {
+                let _ = writeln!(f, "{msg}");
+            }
+        }
+    }
+    /// 99 新路径（不重复 WMI 旧改法）：IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS
+    /// 直达显卡驱动的内屏亮度接口（\.\LCD），WMI 写后回读没变时兜底。
+    fn brightness_set_ioctl(target: u8) -> bool {
+        use windows::Win32::Storage::FileSystem::*;
+        use windows::Win32::System::IO::DeviceIoControl;
+        const IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS: u32 = 0x0023_049C;
+        const IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS: u32 = 0x0023_0498;
+        #[repr(C)]
+        struct DisplayBrightness { policy: u8, ac: u8, dc: u8 }
+        for dev in [r"\.\LCD", r"\.\DISPLAY1", r"\.\DISPLAY2"] {
+            unsafe {
+                let Ok(h) = CreateFileW(PCWSTR(wide(dev).as_ptr()),
+                    GENERIC_READ.0 | GENERIC_WRITE.0,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, None,
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None) else {
+                    blog(&format!("ioctl open {dev} failed"));
+                    continue;
+                };
+                let mut cur = DisplayBrightness { policy: 0, ac: 0, dc: 0 };
+                let mut ret = 0u32;
+                let q = DeviceIoControl(h, IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS,
+                    None, 0, Some(&mut cur as *mut _ as *mut _),
+                    std::mem::size_of::<DisplayBrightness>() as u32,
+                    Some(&mut ret), None);
+                blog(&format!("ioctl {dev} query ok={} policy={} ac={} dc={}",
+                    q.is_ok(), cur.policy, cur.ac, cur.dc));
+                // policy: 1=AC 2=DC 3=both；两边都写当前目标
+                let set = DisplayBrightness { policy: 3, ac: target, dc: target };
+                let r = DeviceIoControl(h, IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS,
+                    Some(&set as *const _ as *const _),
+                    std::mem::size_of::<DisplayBrightness>() as u32,
+                    None, 0, Some(&mut ret), None);
+                blog(&format!("ioctl {dev} set {target} ok={} err={:?}", r.is_ok(), r.as_ref().err()));
+                let _ = CloseHandle(h);
+                if r.is_ok() { return true; }
+            }
+        }
+        false
+    }
     pub fn brightness_get() -> Option<f32> {
         let svc = wmi_connect()?;
         let obj = wmi_query_first(&svc, "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE")
@@ -457,7 +511,17 @@ pub mod imp {
                     }
                 }
             }
-            eprintln!("[brightness] readback={:?} target={snapped}", brightness_get());
+            // 99: 写后回读验证，没变就走 IOCTL 新路径并落日志文件
+            std::thread::sleep(std::time::Duration::from_millis(250));
+            let rb = brightness_get();
+            blog(&format!("wmi set target={snapped} readback={rb:?}"));
+            let changed = rb.map(|v| (v * 100.0 - snapped as f32).abs() <= 2.0).unwrap_or(false);
+            if !changed {
+                blog("wmi readback unchanged, trying IOCTL fallback");
+                let ok = brightness_set_ioctl(snapped.clamp(0, 100) as u8);
+                std::thread::sleep(std::time::Duration::from_millis(250));
+                blog(&format!("ioctl ok={ok} readback={:?} target={snapped}", brightness_get()));
+            }
         }
     }
 

@@ -80,6 +80,8 @@ struct App {
     brightness_known: bool,
     brightness_set_at: Option<Instant>,
     sort_anim_at: Option<Instant>,
+    sort_p: f32,
+    sort_v: f32,
     sort_btn_rect: Option<Rect>,
     sort_pop_rect: Option<Rect>,
     cap_w_disp: Option<f32>,
@@ -368,6 +370,8 @@ impl App {
             brightness_known: false,
             brightness_set_at: None,
             sort_anim_at: None,
+            sort_p: 0.0,
+            sort_v: 0.0,
             sort_btn_rect: None,
             sort_pop_rect: None,
             cap_w_disp: None,
@@ -1914,13 +1918,10 @@ impl App {
                font(12.0), accent);
 
         // 设置齿轮只在大岛主页右下（第 24 条过渡不与音符重叠：展开态才画）
-        let gear_c = pos2(content.max.x - 11.0, content.max.y - 6.0);
+        let gear_c = pos2(content.max.x - 24.0, content.max.y - 20.0); // 98 内缩不贴岛边
         let r = Rect::from_center_size(gear_c, vec2(32.0, 32.0));
         let resp = ui.interact(r, egui::Id::new("gear"), Sense::click());
-        // C# 同款：Segoe MDL2 E713 齿轮，34 圆钮，#99FFFFFF，悬停亮起
-        if resp.hovered() {
-            p.circle_filled(gear_c, 17.0, Color32::from_rgba_unmultiplied(255, 255, 255, 36));
-        }
+        // 98: C# 原版无灰圆底，悬停只亮图标本身（旧版灰圆贴边重叠难看）
         let gear_col = if resp.hovered() { Color32::WHITE }
             else { Color32::from_rgba_unmultiplied(255, 255, 255, 153) };
         p.text(gear_c, Align2::CENTER_CENTER, "\u{E713}",
@@ -2421,7 +2422,8 @@ impl App {
         self.sort_btn_rect = Some(btn);
         if resp.clicked() {
             self.sort_open = !self.sort_open;
-            if self.sort_open { self.sort_anim_at = Some(Instant::now()); }
+            self.sort_anim_at = Some(Instant::now());
+            ui.ctx().request_repaint();
         }
         // 进程排行列表（第 35/47/74 条）：可滚、分隔、等宽数字、本进程高亮
         let list_area = Rect::from_min_max(
@@ -2455,12 +2457,29 @@ impl App {
                 ui.add_space(4.0);
             }
         });
-        if self.sort_open {
-            // 弹簧弹出（第 47 条）：BackEase 过冲缩放
-            let t = self.sort_anim_at.map(|a| a.elapsed().as_secs_f32() / 0.28).unwrap_or(1.0).min(1.0);
-            let back = 1.0 + 2.7 * (t - 1.0).powi(3) + 1.7 * (t - 1.0).powi(2);
+        // 97: 真弹簧满帧（旧版 BackEase 按时间算但没 request_repaint，
+        // 空闲 50ms 节流下只有 ~20fps）。弹簧积分+动画期每帧重绘，
+        // 开/关都走同一弹簧，关到 p~0 才停画。
+        {
+            let target = if self.sort_open { 1.0 } else { 0.0 };
+            let dt = ui.ctx().input(|i| i.stable_dt).clamp(0.001, 0.05);
+            let steps = ((dt / (1.0 / 480.0)).ceil() as i32).max(1);
+            let h = dt / steps as f32;
+            for _ in 0..steps {
+                let a = 260.0 * (target - self.sort_p) - 22.0 * self.sort_v;
+                self.sort_v += a * h;
+                self.sort_p += self.sort_v * h;
+            }
+            if (self.sort_p - target).abs() < 0.002 && self.sort_v.abs() < 0.03 {
+                self.sort_p = target; self.sort_v = 0.0;
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
+        if self.sort_p > 0.01 {
+            let back = self.sort_p.clamp(0.0, 1.18);
             let pop_full = Rect::from_min_size(pos2(content.max.x - 152.0, content.min.y + 232.0), vec2(152.0, 84.0));
-            let pop = Rect::from_center_size(pop_full.center(), pop_full.size() * back.clamp(0.6, 1.08));
+            let pop = Rect::from_center_size(pop_full.center(), pop_full.size() * (0.55 + 0.45 * back));
             self.sort_pop_rect = Some(pop_full); // 排除区用最终尺寸，弹出动画中也能点
             // 不透明覆盖（47/59/68）：岛色实底+阴影，进程列表不许透出来；
             // island_bg 带用户透明度，旧版半透明且画在列表之前被反盖
@@ -2476,7 +2495,7 @@ impl App {
             for (i, (label, by_cpu)) in [("按 CPU", true), ("按内存", false)].iter().enumerate() {
                 let r = Rect::from_min_size(
                     pos2(pop.min.x + 6.0, pop.min.y + 6.0 + i as f32 * 36.0), vec2(pop.width() - 12.0, 32.0));
-                let resp = ui.interact(r, egui::Id::new(("sort-opt", i)), Sense::click());
+                let resp = ui.interact(r, egui::Id::new(("sort-opt", i)), if self.sort_open { Sense::click() } else { Sense::hover() });
                 if self.sort_by_cpu == *by_cpu {
                     p.rect_filled(r, Rounding::same((10.0) as u8), with_alpha(accent, 0.35));
                 }
