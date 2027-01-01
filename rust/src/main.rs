@@ -108,7 +108,7 @@ struct App {
     cpu_at: Option<Instant>,
     capsule_press: Option<(Pos2, Instant, bool)>,
     notice_p: f32, notice_v: f32, notice_key: String,
-    notice_click_at: Option<Instant>,
+    notice_click_at: Option<Instant>, suppress_notices: bool,
     vis_p: f32, vis_v: f32,
     // 果冻动画：动画期间冻结起止尺寸（C# AnimateTo 捕获 from/to 同理），
     // 歌词/页面中途变宽不许把正在跑的弹簧几何拽跳
@@ -415,7 +415,7 @@ impl App {
             title_since: 0.0,
             cpu_at: None,
             capsule_press: None, notice_p: 0.0, notice_v: 0.0, notice_key: String::new(),
-            notice_click_at: None, vis_p: 1.0, vis_v: 0.0,
+            notice_click_at: None, suppress_notices: false, vis_p: 1.0, vis_v: 0.0,
             anim_capsule_w: None,
             anim_exp_h: None,
             power_cache: None,
@@ -1147,7 +1147,7 @@ impl eframe::App for App {
         // 100ms 缓存（C# 150ms 定时器同理）：240Hz 下每帧 Win32 查询白吃帧预算
         while let Ok(n)=self.notice_rx.try_recv(){ self.notices=n; }
         let mode = match self.mode_cache {
-            Some((m, at)) if at.elapsed() < Duration::from_millis(100) => m,
+            Some((m, at)) if at.elapsed() < Duration::from_millis(33) => m,
             _ => {
                 let m = system::display_mode();
                 self.mode_cache = Some((m, now));
@@ -1447,6 +1447,11 @@ impl eframe::App for App {
                     else if self.expanded { self.set_expanded(false); }
                 }
 
+                // 通知图标单层过渡：大岛↔小岛/紧凑岛期间只画一份，
+                // 位置/尺寸/可用宽全部随同一弹簧 p/cp 插值，禁止两份交叉淡入造成卡住跳变
+                let notice_transition = !self.active_notices().is_empty()
+                    && ((p > 0.02 && p < 0.98) || (cp > 0.02 && cp < 0.98));
+                self.suppress_notices = notice_transition;
                 // 内容：展开程度决定画胶囊还是大岛（过渡中交叉淡入淡出）
                 if cp > 0.02 && p < 0.45 {
                     ui.set_opacity((cp * (1.0 - p / 0.45)).clamp(0.0,1.0));
@@ -1488,6 +1493,33 @@ impl eframe::App for App {
                     }
                 }
 
+                if notice_transition {
+                    self.suppress_notices = false;
+                    let ns = self.active_notices();
+                    let smooth = |x: f32| { let x=x.clamp(0.0,1.0); x*x*(3.0-2.0*x) };
+                    let (tp, tcp) = (smooth(p), smooth(cp));
+                    // 小岛端点（正常胶囊→紧凑胶囊随 cp 连续）
+                    let cap_x = cx - capsule_w/2.0 + 16.0;
+                    let cmp_x = cx - 55.0 + 16.0;
+                    let small_x = cap_x + (cmp_x-cap_x)*tcp;
+                    let small_cy = (12.0+24.0) + ((8.0+15.0)-(12.0+24.0))*tcp;
+                    let small_avail = (capsule_w-24.0) + (86.0-(capsule_w-24.0))*tcp;
+                    let small_size = 30.0 + (22.0-30.0)*tcp;
+                    // 大岛端点（顶栏通知槽，与 top_center 同几何）
+                    let clock_w = text_w(&ui.painter().clone(), "00:00", digits(15.0));
+                    let exp_cx = cx; // 内容固定布局居中于岛心
+                    let exp_x = exp_cx - (EXPANDED_W-36.0)/2.0 + 74.0 + clock_w + 22.0;
+                    let exp_cy = 8.0 + 11.0 + 21.0;
+                    let n = ns.len() as f32;
+                    let exp_avail = (n*36.0+84.0).min(220.0);
+                    let x = small_x + (exp_x-small_x)*tp;
+                    let cy = small_cy + (exp_cy-small_cy)*tp;
+                    let avail = small_avail + (exp_avail-small_avail)*tp;
+                    let max_size = small_size + (30.0-small_size)*tp;
+                    ui.set_clip_rect(island);
+                    self.draw_notices_at(ui, x, cy, avail, &ns, max_size);
+                }
+                self.suppress_notices = false;
                 // 电源通知（82/84）：展开/紧凑态也推（旧版只画在小胶囊，
                 // 展开时插拔通知被吞、3.5s 后过期消失，看起来弹窗没了）
                 if compact && self.power_notice.is_some() {
@@ -1516,10 +1548,10 @@ impl App {
     }
     /// 左边排图标，右边「· 新消息」；图标等比缩放完整显示不截断，点图标跳转
     fn draw_notices_row(&mut self, ui: &mut egui::Ui, island: Rect, ns: &[notify::Notice]) {
-        self.draw_notices_at(ui, island.min.x + 16.0, island.center().y, island.width() - 24.0, ns);
+        self.draw_notices_at(ui, island.min.x + 16.0, island.center().y, island.width() - 24.0, ns, if island.height() < 40.0 {22.0} else {30.0});
     }
     /// 通知行：图标+「· 新消息」，总宽约束在 avail 内，多应用自动缩图标/省略文字不溢出
-    fn draw_notices_at(&mut self, ui: &mut egui::Ui, x0: f32, cy0: f32, avail: f32, ns: &[notify::Notice]) {
+    fn draw_notices_at(&mut self, ui: &mut egui::Ui, x0: f32, cy0: f32, avail: f32, ns: &[notify::Notice], max_size: f32) {
         let p = ui.painter().clone();
         let np = self.notice_p.clamp(-0.08, 1.18);
         let alpha = np.clamp(0.0, 1.0);
@@ -1529,9 +1561,11 @@ impl App {
         let text = "· 新消息";
         let tw = text_w(&p, text, bold(14.0));
         // 文字放得下才显示；图标尺寸按可用宽缩放，下限 16
-        let show_text = avail >= n * 24.0 + tw + 10.0;
-        let text_reserve = if show_text { tw + 8.0 } else { 0.0 };
-        let size = (((avail - text_reserve) / n) - 6.0).clamp(16.0, 30.0)
+        // 文字随可用宽连续淡入淡出并连续让位，禁止阈值翻转导致图标尺寸跳变/卡住
+        let text_alpha = ((avail - (n * (max_size + 6.0) + 6.0)) / (tw + 8.0)).clamp(0.0, 1.0);
+        let show_text = text_alpha > 0.02;
+        let text_reserve = (tw + 8.0) * text_alpha;
+        let size = (((avail - text_reserve) / n) - 6.0).clamp(14.0, max_size)
             * (0.55 + 0.45 * np.max(0.0));
         let mut x = x0 + slide;
         self.notice_icon_rects.clear();
@@ -1560,13 +1594,13 @@ impl App {
         }
         if show_text {
             p.text(pos2(x + 2.0, cy), Align2::LEFT_CENTER, text,
-                   bold(14.0), Color32::from_rgba_unmultiplied(255,255,255,(255.0*alpha) as u8));
+                   bold(14.0), Color32::from_rgba_unmultiplied(255,255,255,(255.0*alpha*text_alpha) as u8));
         }
     }
     /// 最大化紧凑胶囊（第 29 条）：天气图标 + 时间
     fn draw_compact(&mut self, ui: &mut egui::Ui, island: Rect) {
         let ns = self.active_notices();
-        if !ns.is_empty() { self.draw_notices_row(ui, island, &ns); return; }
+        if !ns.is_empty() { if !self.suppress_notices { self.draw_notices_row(ui, island, &ns); } return; }
         let p = ui.painter().clone();
         let d = calendar::now_local();
         let night = d.hour >= 19 || d.hour < 6;
@@ -1648,7 +1682,7 @@ impl App {
         // 优先级：消息通知 > 一切
         let ns = self.active_notices();
         if !ns.is_empty() {
-            self.draw_notices_row(ui, island, &ns);
+            if !self.suppress_notices { self.draw_notices_row(ui, island, &ns); }
             return;
         }
         // 优先级：预警 > 电源通知 > 歌词 > 天气/时间（第 1/44/82 条）
@@ -1885,7 +1919,7 @@ impl App {
             let notice_w = (n * 36.0 + 84.0).min(avail);
             p.text(pos2(time_cx, cy), Align2::CENTER_CENTER, &clock, digits(15.0), Color32::WHITE);
             let nx = time_cx + clock_w / 2.0 + gap;
-            self.draw_notices_at(ui, nx, cy, notice_w, &show_ns);
+            if !self.suppress_notices { self.draw_notices_at(ui, nx, cy, notice_w, &show_ns, 30.0); }
             return;
         }
         if let Some((notice, at)) = self.power_notice.clone() {
