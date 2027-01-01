@@ -121,6 +121,7 @@ struct App {
     notices: Vec<notify::Notice>, last_notices: Vec<notify::Notice>,
     notice_icon_rects: Vec<Rect>,
     dnd_p: f32, dnd_v: f32, dnd_last: Option<Instant>,
+    batt_p: f32, batt_v: f32, batt_last: Option<Instant>, batt_init: bool,
     notice_rx: Receiver<Vec<notify::Notice>>,
 }
 
@@ -421,7 +422,7 @@ impl App {
             page_anim_at: None,
             page_dir: 1.0,
             mode_cache: None,
-            notices: Vec::new(), last_notices: Vec::new(), notice_icon_rects: Vec::new(), dnd_p: 0.0, dnd_v: 0.0, dnd_last: None,
+            notices: Vec::new(), last_notices: Vec::new(), notice_icon_rects: Vec::new(), dnd_p: 0.0, dnd_v: 0.0, dnd_last: None, batt_p: 0.0, batt_v: 0.0, batt_last: None, batt_init: false,
             notice_rx: { let (tx,rx)=channel(); notify::start(tx); rx },
         }
     }
@@ -1756,12 +1757,39 @@ impl App {
     }
 
     fn draw_battery_tex(&mut self, ui: &egui::Ui, center: Pos2, size: f32, charging: bool, pct: u8) {
-        let rect = Rect::from_center_size(center, vec2(size, size));
-        if charging {
-            self.draw_tex(ui, rect, "battery-charging", assets::BATTERY_CHARGING);
-        } else {
+        // 拔插电源弹簧交叉淡入+缩放（batt_p: 1=充电图 0=电量图），不许硬切
+        let target = if charging {1.0} else {0.0};
+        if !self.batt_init { self.batt_p = target; self.batt_init = true; }
+        let now = Instant::now();
+        let dt = self.batt_last.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(0.0);
+        if dt > 0.001 {
+            self.batt_last = Some(now);
+            let mut rem = dt.clamp(0.0005, 1.0/30.0);
+            while rem > 0.0 { let h = rem.min(1.0/480.0);
+                let f = 300.0*(target-self.batt_p) - 24.0*self.batt_v;
+                self.batt_v += f*h; self.batt_p += self.batt_v*h; rem -= h; }
+            if (self.batt_p-target).abs()<0.002 && self.batt_v.abs()<0.03 {
+                self.batt_p=target; self.batt_v=0.0;
+            }
+        }
+        if self.batt_p != target { ui.ctx().request_repaint(); }
+        let t = self.batt_p.clamp(0.0, 1.0);
+        let pop = 1.0 + 0.22*(t*(1.0-t)*4.0).clamp(0.0,1.0);
+        let rect = Rect::from_center_size(center, vec2(size*pop, size*pop));
+        // tint alpha 交叉淡入（ui 只读引用，不能 set_opacity）
+        let uv = Rect::from_min_max(pos2(0.0,0.0), pos2(1.0,1.0));
+        if t < 0.999 {
             let idx = (pct.clamp(1, 100) - 1) as usize;
-            self.draw_tex(ui, rect, &format!("battery-{}", pct.clamp(1, 100)), assets::BATTERY[idx]);
+            if let Some(id)=self.texture(ui.ctx(), &format!("battery-{}", pct.clamp(1,100)), assets::BATTERY[idx]) {
+                ui.painter().image(id, rect, uv,
+                    Color32::from_rgba_unmultiplied(255,255,255,((1.0-t)*255.0) as u8));
+            }
+        }
+        if t > 0.001 {
+            if let Some(id)=self.texture(ui.ctx(), "battery-charging", assets::BATTERY_CHARGING) {
+                ui.painter().image(id, rect, uv,
+                    Color32::from_rgba_unmultiplied(255,255,255,(t*255.0) as u8));
+            }
         }
     }
     fn draw_expanded(&mut self, ui: &mut egui::Ui, content: Rect, time: f64, base_alpha: f32) {
