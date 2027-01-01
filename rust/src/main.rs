@@ -1267,30 +1267,28 @@ impl eframe::App for App {
                         (a.g() as f32 + (b.g() as f32 - a.g() as f32) * t) as u8,
                         (a.b() as f32 + (b.b() as f32 - a.b() as f32) * t) as u8,
                         (a.a() as f32 + (b.a() as f32 - a.a() as f32) * t) as u8);
-                    // 先铺圆角底色兜底，再逐条渐变（条带按圆角内缩），
-                    // 动画中岛高每帧变也不会露出透明闪缝
-                    painter.rect_filled(island, Rounding::same(radius.round() as u8), mid);
-                    let strips = 64;
-                    for i in 0..strips {
-                        let t0 = i as f32 / strips as f32;
-                        let tm = t0 + 0.5 / strips as f32;
-                        let col = if tm < 0.45 { lerp_c(top, mid, tm / 0.45) }
-                                  else { lerp_c(mid, bot, (tm - 0.45) / 0.55) };
-                        let y0 = island.min.y + t0 * island.height();
-                        let y1 = (island.min.y + (i + 1) as f32 / strips as f32
-                            * island.height() + 1.0).min(island.max.y);
-                        let inset = |y: f32| {
-                            let d = (y - island.min.y).min(island.max.y - y);
-                            if d < radius {
-                                radius - (radius * radius - (radius - d).powi(2)).max(0.0).sqrt()
-                            } else { 0.0 }
-                        };
-                        let ins = inset(y0).max(inset(y1));
-                        painter.rect_filled(
-                            Rect::from_min_max(pos2(island.min.x + ins, y0),
-                                               pos2(island.max.x - ins, y1)),
-                            Rounding::ZERO, col);
+                    // 92: mesh rows follow rounded corners exactly; strips left
+                    // mid-colour (black) inside top corners.
+                    let rows = 64;
+                    let mut mesh = egui::Mesh::default();
+                    for i in 0..=rows {
+                        let t = i as f32 / rows as f32;
+                        let col = if t < 0.45 { lerp_c(top, mid, t / 0.45) }
+                                  else { lerp_c(mid, bot, (t - 0.45) / 0.55) };
+                        let y = island.min.y + t * island.height();
+                        let d = (y - island.min.y).min(island.max.y - y);
+                        let ins = if d < radius {
+                            radius - (radius * radius - (radius - d).powi(2)).max(0.0).sqrt()
+                        } else { 0.0 };
+                        mesh.colored_vertex(pos2(island.min.x + ins, y), col);
+                        mesh.colored_vertex(pos2(island.max.x - ins, y), col);
+                        if i > 0 {
+                            let b = (i * 2) as u32;
+                            mesh.add_triangle(b - 2, b - 1, b);
+                            mesh.add_triangle(b - 1, b + 1, b);
+                        }
                     }
+                    painter.add(egui::Shape::mesh(mesh));
                 }
                 painter.rect_stroke(island, Rounding::same(radius.round() as u8),
                     Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 64)), egui::StrokeKind::Inside);
@@ -2132,60 +2130,40 @@ impl App {
             // 逐小时卡片 + 温度曲线同区同步横滚（对照 C# HourlyScroll：
             // 曲线在卡片上方，卡片 52 宽 pitch 58，曲线点 i*58+26 与卡中心对齐）
             egui::ScrollArea::horizontal().id_salt("hourly").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if w.hourly.len() > 1 {
-                        let (r, _) = ui.allocate_exact_size(
-                            vec2(w.hourly.len() as f32 * 58.0, 36.0), Sense::hover());
-                        let lo = w.hourly.iter().map(|h| h.temp).fold(f32::MAX, f32::min);
-                        let hi = w.hourly.iter().map(|h| h.temp).fold(f32::MIN, f32::max);
-                        let span = (hi - lo).max(1.0);
-                        let pts: Vec<Pos2> = w.hourly.iter().enumerate().map(|(i, h)| {
-                            pos2(r.min.x + i as f32 * 58.0 + 26.0,
-                                 r.min.y + 30.0 - (h.temp - lo) / span * 24.0)
-                        }).collect();
-                        for seg in pts.windows(2) {
-                            let t = ((seg[0].y - r.min.y) / 36.0).clamp(0.0, 1.0);
-                            let col = Color32::from_rgb(
-                                (0xFB as f32 + (0x38 - 0xFB) as f32 * t) as u8,
-                                (0xBF as f32 + (0xBD - 0xBF) as f32 * t) as u8,
-                                (0x24 as f32 + (0xF8 - 0x24) as f32 * t) as u8);
-                            ui.painter().line_segment([seg[0], seg[1]], Stroke::new(2.0, col));
-                        }
-                        for pt in &pts {
-                            ui.painter().circle_filled(*pt, 2.5, Color32::from_rgb(0xFD, 0xE6, 0x8A));
-                        }
+                // 94: manual layout. Frame/vertical_centered inside horizontal
+                // ScrollArea compressed cards into overlapping pill stripes.
+                let total_w = w.hourly.len() as f32 * 58.0;
+                let (area, _) = ui.allocate_exact_size(vec2(total_w, 150.0), Sense::hover());
+                let p = ui.painter().clone();
+                if w.hourly.len() > 1 {
+                    let lo = w.hourly.iter().map(|h| h.temp).fold(f32::MAX, f32::min);
+                    let hi = w.hourly.iter().map(|h| h.temp).fold(f32::MIN, f32::max);
+                    let span = (hi - lo).max(1.0);
+                    let pts: Vec<Pos2> = w.hourly.iter().enumerate().map(|(i, h)| {
+                        pos2(area.min.x + i as f32 * 58.0 + 26.0,
+                             area.min.y + 30.0 - (h.temp - lo) / span * 24.0)
+                    }).collect();
+                    for seg in pts.windows(2) {
+                        p.line_segment([seg[0], seg[1]], Stroke::new(2.0, Color32::from_rgb(0xFD,0xE6,0x8A)));
                     }
-                    ui.horizontal(|ui| {
-                        for h in &w.hourly {
-                            egui::Frame::new()
-                                .fill(Color32::from_rgba_unmultiplied(255, 255, 255, 26))
-                                .corner_radius(12)
-                                .inner_margin(egui::Margin::symmetric(0, 8))
-                                .show(ui, |ui| {
-                                    ui.vertical_centered(|ui| {
-                                        ui.set_width(52.0);
-                                        ui.label(egui::RichText::new(&h.time).size(11.0)
-                                            .color(Color32::from_rgba_unmultiplied(255, 255, 255, 153)));
-                                        let (r, _) = ui.allocate_exact_size(vec2(52.0, 32.0), Sense::hover());
-                                        if let Some(id) = icon_ids.get(weather_kind(h.code, h.hour >= 19 || h.hour < 6)) {
-                                            ui.painter().image(*id, Rect::from_center_size(r.center(), vec2(26.0, 26.0)),
-                                                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                                        }
-                                        ui.label(egui::RichText::new(format!("{}°", h.temp.round() as i32))
-                                            .size(13.0).color(Color32::WHITE));
-                                        ui.label(egui::RichText::new(
-                                            if h.precip_prob > 0.0 { format!("💧{}%", h.precip_prob as i32) }
-                                            else { " ".to_string() })
-                                            .size(10.0).color(Color32::from_rgb(0x7D, 0xD3, 0xFC)));
-                                        ui.label(egui::RichText::new(format!("{}级",
-                                            ((h.wind / 6.0).round() as i32).clamp(0, 12)))
-                                            .size(10.0).color(Color32::from_rgba_unmultiplied(255, 255, 255, 153)));
-                                    });
-                                });
-                        }
-                    });
-                });
+                    for pt in &pts { p.circle_filled(*pt, 2.5, Color32::from_rgb(0xFD,0xE6,0x8A)); }
+                }
+                for (i,h) in w.hourly.iter().enumerate() {
+                    let card = Rect::from_min_size(pos2(area.min.x + i as f32*58.0, area.min.y+42.0), vec2(52.0,104.0));
+                    p.rect_filled(card, Rounding::same(12), Color32::from_rgba_unmultiplied(255,255,255,26));
+                    let cx = card.center().x;
+                    let muted = Color32::from_rgba_unmultiplied(255,255,255,153);
+                    p.text(pos2(cx,card.min.y+14.0), Align2::CENTER_CENTER, &h.time, font(11.0), muted);
+                    if let Some(id) = icon_ids.get(weather_kind(h.code, h.hour >= 19 || h.hour < 6)) {
+                        p.image(*id, Rect::from_center_size(pos2(cx,card.min.y+42.0), vec2(26.0,26.0)),
+                            Rect::from_min_max(pos2(0.0,0.0),pos2(1.0,1.0)), Color32::WHITE);
+                    }
+                    p.text(pos2(cx,card.min.y+66.0), Align2::CENTER_CENTER, format!("{}°",h.temp.round() as i32), font(13.0), Color32::WHITE);
+                    if h.precip_prob > 0.0 {
+                        p.text(pos2(cx,card.min.y+82.0), Align2::CENTER_CENTER, format!("{}%",h.precip_prob as i32), font(10.0), Color32::from_rgb(0x7D,0xD3,0xFC));
+                    }
+                    p.text(pos2(cx,card.min.y+96.0), Align2::CENTER_CENTER, format!("{}级",((h.wind/6.0).round() as i32).clamp(0,12)), font(10.0), muted);
+                }
             });
             ui.add_space(16.0);
             ui.label(egui::RichText::new("未来七天").size(13.0)
@@ -2226,24 +2204,24 @@ impl App {
                     let span = (week_hi - week_lo).max(1.0);
                     let x0 = track.min.x + (day.lo - week_lo) / span * track.width();
                     let x1 = track.min.x + (day.hi - week_lo) / span * track.width();
-                    // 渐变条 #38BDF8 → #FBBF24（C# LinearGradientBrush）
-                    let steps = 32;
-                    let bw = x1.max(x0 + 8.0) - x0;
-                    for i in 0..steps {
-                        let t = i as f32 / steps as f32;
-                        let sx0 = x0 + bw * t;
-                        let sx1 = x0 + bw * (i + 1) as f32 / steps as f32 + 1.0;
-                        // 圆角端：距条端 <4px 的段上下内缩，拼出半圆头
-                        let d = (sx0 - x0).min(x0 + bw - sx1).max(0.0);
-                        let ins = if d < 4.0 { 4.0 - (16.0 - (4.0 - d).powi(2)).max(0.0).sqrt() } else { 0.0 };
-                        let seg = Rect::from_min_max(
-                            pos2(sx0, track.min.y + ins),
-                            pos2(sx1, track.max.y - ins));
-                        p.rect_filled(seg, Rounding::ZERO, Color32::from_rgb(
-                            (0x38 as f32 + (0xFB - 0x38) as f32 * t) as u8,
-                            (0xBD as f32 + (0xBF - 0xBD) as f32 * t) as u8,
-                            (0xF8 as f32 + (0x24 - 0xF8) as f32 * t) as u8));
+                    // 96: mesh columns follow semicircular caps exactly.
+                    let bw = (x1 - x0).max(8.0);
+                    let cols = 48;
+                    let mut mesh = egui::Mesh::default();
+                    for i in 0..=cols {
+                        let t = i as f32 / cols as f32;
+                        let x = x0 + bw * t;
+                        let d = (x - x0).min(x0 + bw - x).max(0.0);
+                        let ins = if d < 4.0 { 4.0 - (16.0 - (4.0-d).powi(2)).max(0.0).sqrt() } else { 0.0 };
+                        let col = Color32::from_rgb(
+                            (0x38 as f32 + (0xFB-0x38) as f32*t) as u8,
+                            (0xBD as f32 + (0xBF-0xBD) as f32*t) as u8,
+                            (0xF8 as f32 + (0x24-0xF8) as f32*t) as u8);
+                        mesh.colored_vertex(pos2(x, track.min.y + ins), col);
+                        mesh.colored_vertex(pos2(x, track.max.y - ins), col);
+                        if i > 0 { let b=(i*2) as u32; mesh.add_triangle(b-2,b-1,b); mesh.add_triangle(b-1,b+1,b); }
                     }
+                    p.add(egui::Shape::mesh(mesh));
                     ui.allocate_ui_with_layout(vec2(40.0, 38.0),
                         egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.label(egui::RichText::new(format!("{}°", day.hi.round() as i32))
@@ -2407,11 +2385,28 @@ impl App {
                     pos2(area.min.x + area.width() * k as f32 / 39.0,
                          area.max.y - 2.0 - (area.height() - 6.0) * v / maxv)
                 }).collect();
-                let mut fill = pts.clone();
-                fill.push(pos2(pts[pts.len() - 1].x, area.max.y));
-                fill.push(pos2(pts[0].x, area.max.y));
-                p.add(egui::Shape::convex_polygon(fill, with_alpha(*col, 0.18), Stroke::NONE));
-                p.add(egui::Shape::line(pts, Stroke::new(2.0, *col)));
+                // 93: convex_polygon wedged non-convex sparklines. Triangulate
+                // each segment quad; Catmull-Rom smooth the line.
+                let mut smooth: Vec<Pos2> = Vec::new();
+                for i in 0..pts.len()-1 {
+                    let p0 = pts[i.saturating_sub(1)]; let p1 = pts[i];
+                    let p2 = pts[i+1]; let p3 = pts[(i+2).min(pts.len()-1)];
+                    for j in 0..4 {
+                        let t = j as f32/4.0; let t2=t*t; let t3=t2*t;
+                        let cr = |a:f32,b:f32,c:f32,d:f32| 0.5*((2.0*b)+(-a+c)*t+(2.0*a-5.0*b+4.0*c-d)*t2+(-a+3.0*b-3.0*c+d)*t3);
+                        smooth.push(pos2(cr(p0.x,p1.x,p2.x,p3.x),
+                            cr(p0.y,p1.y,p2.y,p3.y).clamp(area.min.y, area.max.y-2.0)));
+                    }
+                }
+                smooth.push(*pts.last().unwrap());
+                let mut mesh = egui::Mesh::default();
+                for pt in &smooth {
+                    mesh.colored_vertex(*pt, with_alpha(*col,0.18));
+                    mesh.colored_vertex(pos2(pt.x, area.max.y), with_alpha(*col,0.18));
+                }
+                for i in 1..smooth.len() { let b=(i*2) as u32; mesh.add_triangle(b-2,b-1,b); mesh.add_triangle(b-1,b+1,b); }
+                p.add(egui::Shape::mesh(mesh));
+                p.add(egui::Shape::line(smooth, Stroke::new(2.0, *col)));
             }
         }
         // 排序按钮 + 岛内弹层（第 47/59/68/81 条骨架；进程列表移植见 MIGRATION）

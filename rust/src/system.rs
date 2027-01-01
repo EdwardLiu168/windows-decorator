@@ -402,6 +402,7 @@ pub mod imp {
                 Ok(()) => class_obj,
                 Err(e) => { eprintln!("[brightness] GetObject class failed: {e:?}"); None }
             };
+            if let Some(c) = &class_obj { blanket(c); }
             let method_src = class_obj.as_ref().unwrap_or(&obj);
             let mut in_class = None;
             if let Err(e) = method_src.GetMethod(PCWSTR(wide("WmiSetBrightness").as_ptr()), 0,
@@ -409,7 +410,9 @@ pub mod imp {
                 eprintln!("[brightness] GetMethod failed: {e:?}"); return;
             }
             let Some(in_class) = in_class else { return };
+            blanket(&in_class);
             let Ok(in_inst) = in_class.SpawnInstance(0) else { return };
+            blanket(&in_inst);
             let target = (v.clamp(0.0, 1.0) * 100.0).round() as i32;
             let snapped = brightness_levels(&svc)
                 .and_then(|levels| levels.into_iter()
@@ -426,7 +429,14 @@ pub mod imp {
             }
             let method = windows::core::BSTR::from("WmiSetBrightness");
             let mut out_obj = None;
-            match svc.ExecMethod(&path, &method, Default::default(), None,
+            // 95: __PATH may be full path ExecMethod rejects on some drivers;
+            // C# InvokeMethod uses instance relpath. Try __RELPATH first.
+            let mut rel_var = windows::core::VARIANT::default();
+            let _ = obj.Get(PCWSTR(wide("__RELPATH").as_ptr()), 0, &mut rel_var, None, None);
+            let exec_path = windows::core::BSTR::try_from(&rel_var)
+                .ok().filter(|p| !p.is_empty()).unwrap_or_else(|| path.clone());
+            eprintln!("[brightness] exec via {exec_path}");
+            match svc.ExecMethod(&exec_path, &method, Default::default(), None,
                                  &in_inst, Some(&mut out_obj), None) {
                 Ok(()) => {
                     if let Some(out) = out_obj {
@@ -437,8 +447,17 @@ pub mod imp {
                         }
                     }
                 }
-                Err(e) => eprintln!("[brightness] ExecMethod failed: {e:?} target={snapped}"),
+                Err(e) => {
+                    eprintln!("[brightness] ExecMethod relpath failed: {e:?} target={snapped}, retry full path");
+                    let mut out2 = None;
+                    match svc.ExecMethod(&path, &method, Default::default(), None,
+                                         &in_inst, Some(&mut out2), None) {
+                        Ok(()) => eprintln!("[brightness] full-path ExecMethod ok target={snapped}"),
+                        Err(e2) => eprintln!("[brightness] ExecMethod failed: {e2:?} target={snapped}"),
+                    }
+                }
             }
+            eprintln!("[brightness] readback={:?} target={snapped}", brightness_get());
         }
     }
 
