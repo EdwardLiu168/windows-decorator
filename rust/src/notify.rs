@@ -28,31 +28,10 @@ pub fn activate(hwnd: isize) {
     use windows::Win32::System::Threading::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
     unsafe {
-        let mut h = HWND(hwnd as *mut _);
+        let h = HWND(hwnd as *mut _);
         if !IsWindow(h).as_bool() { return; }
-        // QQ 闪烁窗常是隐藏主窗/托盘窗，直接 SetForeground 无效：
-        // 目标不可见时找同进程可见主窗（面积最大者）来跳
-        if !IsWindowVisible(h).as_bool() {
-            let mut pid=0u32; GetWindowThreadProcessId(h,Some(&mut pid));
-            unsafe extern "system" fn cb(w:HWND,l:LPARAM)->BOOL{
-                let st=&mut *(l.0 as *mut (u32,isize,i64));
-                let mut wp=0u32; GetWindowThreadProcessId(w,Some(&mut wp));
-                if wp==st.0 && IsWindowVisible(w).as_bool() {
-                    let mut r=RECT::default();
-                    if GetWindowRect(w,&mut r).is_ok() {
-                        let area=((r.right-r.left) as i64)*((r.bottom-r.top) as i64);
-                        if area>st.2 { st.1=w.0 as isize; st.2=area; }
-                    }
-                }
-                BOOL(1)
-            }
-            let mut st=(pid,0isize,0i64);
-            let _=EnumWindows(Some(cb),LPARAM(&mut st as *mut _ as isize));
-            if st.1!=0 { h=HWND(st.1 as *mut _); }
-        }
         if IsIconic(h).as_bool() { let _ = ShowWindow(h, SW_RESTORE); }
         else if !IsWindowVisible(h).as_bool() { let _ = ShowWindow(h, SW_SHOW); }
-        // AttachThreadInput 绕过前台锁，保证点图标真能跳过去
         let fg = GetForegroundWindow();
         let cur = GetCurrentThreadId();
         let fg_tid = GetWindowThreadProcessId(fg, None);
@@ -61,7 +40,7 @@ pub fn activate(hwnd: isize) {
         let _ = AttachThreadInput(cur, tgt_tid, true);
         let _ = BringWindowToTop(h);
         let ok = SetForegroundWindow(h).as_bool();
-        if !ok { // 前台锁兜底：短暂置顶再取消 + SwitchToThisWindow
+        if !ok {
             let _ = SetWindowPos(h, HWND_TOPMOST, 0,0,0,0,
                 SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
             let _ = SetWindowPos(h, HWND_NOTOPMOST, 0,0,0,0,
@@ -78,88 +57,28 @@ pub fn clear_kind(kind: Kind) { imp::clear_kind(kind); }
 
 #[cfg(windows)]
 pub fn activate_kind(kind: Kind, hwnd: isize) {
-    // 点图标即已读：先清通知（toast 表+已读水位），再跳转，避免清掉又被 toast 塞回
+    // 点图标即已读：先清通知（toast 表+已读水位），再跳转
     clear_kind(kind);
-    use windows::Win32::Foundation::*;
     use windows::Win32::UI::WindowsAndMessaging::*;
+    // 主窗评分选窗（类名/标题/尺寸/样式）：旧版按面积最大选，
+    // QQ 黑屏辅助窗面积最大被选中打开空窗（Edward 实测）。
+    if let Some(best)=imp::best_window(kind,hwnd) {
+        imp::log(&format!("activate kind={} hwnd={best}",kind.key()));
+        activate(best); return;
+    }
+    // 没有可信主窗：绝不乱 Show 隐藏辅助窗，拉起 exe 靠单实例唤出真主窗
+    imp::log(&format!("activate kind={} no main window, launching exe",kind.key()));
     unsafe {
-        let h=HWND(hwnd as *mut _);
-        if IsWindow(h).as_bool() && IsWindowVisible(h).as_bool() { activate(hwnd); return; }
-        // QQ 闪烁窗是临时窗常已销毁/隐藏：按进程名找该应用最大可见主窗跳转
-        unsafe extern "system" fn cb(w:HWND,l:LPARAM)->BOOL{
-            let st=&mut *(l.0 as *mut (Kind,isize,i64));
-            if IsWindowVisible(w).as_bool() && imp::kind_of_pub(w)==Some(st.0) {
-                let mut r=RECT::default();
-                if GetWindowRect(w,&mut r).is_ok() {
-                    let area=((r.right-r.left) as i64)*((r.bottom-r.top) as i64);
-                    if area>st.2 { st.1=w.0 as isize; st.2=area; }
-                }
-            }
-            BOOL(1)
-        }
-        let mut st=(kind,0isize,0i64);
-        let _=EnumWindows(Some(cb),LPARAM(&mut st as *mut _ as isize));
-        if st.1!=0 { activate(st.1); }
-        else if IsWindow(h).as_bool() { activate(hwnd); }
-        else {
-            // QQ 主窗常藏托盘（不可见非最小化）且闪烁临时窗已销毁：
-            // 找该应用任意窗口（含隐藏，面积最大）Show+前台；再不行
-            // 按运行进程 exe 路径 ShellExecute 拉起（单实例唤出主窗）。
-            unsafe extern "system" fn cb2(w:HWND,l:LPARAM)->BOOL{
-                let st=&mut *(l.0 as *mut (Kind,isize,i64));
-                if imp::kind_of_pub(w)==Some(st.0) {
-                    let mut r=RECT::default();
-                    if GetWindowRect(w,&mut r).is_ok() {
-                        let area=((r.right-r.left) as i64)*((r.bottom-r.top) as i64);
-                        if area>st.2 && area>10000 { st.1=w.0 as isize; st.2=area; }
-                    }
-                }
-                BOOL(1)
-            }
-            let mut st2=(kind,0isize,0i64);
-            let _=EnumWindows(Some(cb2),LPARAM(&mut st2 as *mut _ as isize));
-            if st2.1!=0 {
-                let wh=HWND(st2.1 as *mut _);
-                let _=ShowWindow(wh,SW_RESTORE);
-                let _=ShowWindow(wh,SW_SHOW);
-                activate(st2.1);
-            } else if let Some(exe)=imp::exe_path_of_kind(kind) {
-                use windows::Win32::UI::Shell::ShellExecuteW;
-                let op:Vec<u16>="open\0".encode_utf16().collect();
-                let f:Vec<u16>=exe.encode_utf16().chain([0]).collect();
-                let _=ShellExecuteW(None,windows::core::PCWSTR(op.as_ptr()),
-                    windows::core::PCWSTR(f.as_ptr()),windows::core::PCWSTR::null(),
-                    windows::core::PCWSTR::null(),SW_SHOWNORMAL);
-            } else {
-                // 进程没在跑：按名拉起（钉钉/企微/Outlook/QQ/微信）
-                use windows::Win32::UI::Shell::ShellExecuteW;
-                let op:Vec<u16>="open\0".encode_utf16().collect();
-                let exe=match kind{Kind::Dingtalk=>"DingTalk.exe\0",Kind::WxWork=>"WXWork.exe\0",
-                    Kind::Outlook=>"olk.exe\0",Kind::Qq=>"QQ.exe\0",Kind::Wechat=>"Weixin.exe\0"};
-                let f:Vec<u16>=exe.encode_utf16().collect();
-                let _=ShellExecuteW(None,windows::core::PCWSTR(op.as_ptr()),
-                    windows::core::PCWSTR(f.as_ptr()),windows::core::PCWSTR::null(),
-                    windows::core::PCWSTR::null(),SW_SHOWNORMAL);
-            }
-        }
-        if false {
-            use windows::Win32::UI::Shell::ShellExecuteW;
-            let op:Vec<u16>="open\0".encode_utf16().collect();
-            let exe=if kind==Kind::Dingtalk{"DingTalk.exe\0"}else{"WXWork.exe\0"};
-            let f:Vec<u16>=exe.encode_utf16().collect();
-            let _=ShellExecuteW(None,windows::core::PCWSTR(op.as_ptr()),
-                windows::core::PCWSTR(f.as_ptr()),windows::core::PCWSTR::null(),
-                windows::core::PCWSTR::null(),SW_SHOWNORMAL);
-        }
-        else if false {
-            // 新版 Outlook 后台收邮件无窗口：点图标拉起 olk
-            use windows::Win32::UI::Shell::ShellExecuteW;
-            let op:Vec<u16>="open\0".encode_utf16().collect();
-            let f:Vec<u16>="olk.exe\0".encode_utf16().collect();
-            let _=ShellExecuteW(None,windows::core::PCWSTR(op.as_ptr()),
-                windows::core::PCWSTR(f.as_ptr()),windows::core::PCWSTR::null(),
-                windows::core::PCWSTR::null(),SW_SHOWNORMAL);
-        }
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        let op:Vec<u16>="open\0".encode_utf16().collect();
+        let exe=imp::exe_path_of_kind(kind).unwrap_or_else(||match kind{
+            Kind::Dingtalk=>"DingTalk.exe".into(),Kind::WxWork=>"WXWork.exe".into(),
+            Kind::Outlook=>"olk.exe".into(),Kind::Qq=>"QQ.exe".into(),
+            Kind::Wechat=>"Weixin.exe".into()});
+        let f:Vec<u16>=exe.encode_utf16().chain([0]).collect();
+        let _=ShellExecuteW(None,windows::core::PCWSTR(op.as_ptr()),
+            windows::core::PCWSTR(f.as_ptr()),windows::core::PCWSTR::null(),
+            windows::core::PCWSTR::null(),SW_SHOWNORMAL);
     }
 }
 
@@ -256,6 +175,104 @@ mod imp {
         }
     }
     pub fn kind_of_pub(hwnd: HWND) -> Option<Kind> { kind_of(hwnd) }
+
+    // 主窗评分：类名/标题/尺寸/样式综合，面积不再说了算。
+    // QQ 黑屏空窗特征：无标题、铺满屏幕、标准标题栏的辅助窗——重罚；
+    // 真主窗：标题 QQ（或聊天窗标题）、尺寸 500~1600、带最小化/系统菜单。
+    pub fn best_window(kind: Kind, notice_hwnd: isize) -> Option<isize> {
+        unsafe extern "system" fn cb(w:HWND,l:LPARAM)->BOOL{
+            let st=&mut *(l.0 as *mut (Kind,isize,Vec<(i32,isize,String)>));
+            if kind_of(w)==Some(st.0) {
+                if let Some((score,desc))=score_window(st.0,w,st.1) {
+                    st.2.push((score,w.0 as isize,desc));
+                }
+            }
+            BOOL(1)
+        }
+        let mut st:(Kind,isize,Vec<(i32,isize,String)>)=(kind,notice_hwnd,Vec::new());
+        unsafe { let _=EnumWindows(Some(cb),LPARAM(&mut st as *mut _ as isize)); }
+        st.2.sort_by(|a,b|b.0.cmp(&a.0));
+        for (score,h,desc) in st.2.iter().take(5) {
+            log(&format!("candidate kind={} score={score} hwnd={h} {desc}",kind.key()));
+        }
+        // 阈值以下宁可拉 exe 唤主窗，也不打开辅助黑窗
+        st.2.first().filter(|(score,_,_)|*score>=40).map(|(_,h,_)|*h)
+    }
+    fn score_window(kind: Kind, w: HWND, notice_hwnd: isize) -> Option<(i32,String)> {
+        unsafe {
+            // 尺寸用 placement 正常矩形（最小化/隐藏时 rect 不可信）
+            let mut pl=WINDOWPLACEMENT{length:std::mem::size_of::<WINDOWPLACEMENT>() as u32,
+                ..Default::default()};
+            let (mut width,mut height)=(0i32,0i32);
+            if GetWindowPlacement(w,&mut pl).is_ok() {
+                width=pl.rcNormalPosition.right-pl.rcNormalPosition.left;
+                height=pl.rcNormalPosition.bottom-pl.rcNormalPosition.top;
+            }
+            if width<=0||height<=0 {
+                let mut r=RECT::default();
+                if GetWindowRect(w,&mut r).is_ok() { width=r.right-r.left; height=r.bottom-r.top; }
+            }
+            if width<200||height<150 { return None; } // 小辅助窗/提醒窗直接出局
+            let style=GetWindowLongPtrW(w,GWL_STYLE) as u32;
+            let ex=GetWindowLongPtrW(w,GWL_EXSTYLE) as u32;
+            const WS_CHILD:u32=0x40000000; const WS_CAPTION:u32=0x00C00000;
+            const WS_SYSMENU:u32=0x00080000; const WS_MINIMIZEBOX:u32=0x00020000;
+            const WS_MAXIMIZEBOX:u32=0x00010000; const WS_POPUP:u32=0x80000000;
+            const WS_EX_TOOLWINDOW:u32=0x00000080; const WS_EX_NOACTIVATE:u32=0x08000000;
+            const WS_EX_APPWINDOW:u32=0x00040000;
+            if style&WS_CHILD!=0 { return None; }
+            if ex&WS_EX_TOOLWINDOW!=0 && ex&WS_EX_APPWINDOW==0 { return None; }
+            if ex&WS_EX_NOACTIVATE!=0 { return None; }
+            let mut cbuf=[0u16;256];
+            let cn=GetClassNameW(w,&mut cbuf);
+            let class=if cn>0{String::from_utf16_lossy(&cbuf[..cn as usize])}else{String::new()};
+            let cl=class.to_lowercase();
+            // 已知辅助窗类名出局
+            if ["preview","tray","notify","tooltip","shadow","helper","messageonly",
+                "candidate","ime","splash","updater","crash"].iter().any(|k|cl.contains(k)) {
+                return None;
+            }
+            let mut tbuf=[0u16;256];
+            let tn=GetWindowTextW(w,&mut tbuf);
+            let title=if tn>0{String::from_utf16_lossy(&tbuf[..tn as usize])}else{String::new()};
+            let mut score=0i32;
+            if IsWindowVisible(w).as_bool() { score+=30; }
+            if IsIconic(w).as_bool() { score+=25; } // 最小化的是真窗
+            if style&WS_CAPTION!=0 { score+=10; }
+            if style&WS_SYSMENU!=0 { score+=10; }
+            if style&WS_MINIMIZEBOX!=0 { score+=15; }
+            if style&WS_MAXIMIZEBOX!=0 { score+=5; }
+            if style&WS_POPUP!=0 && style&WS_CAPTION==0 { score-=20; }
+            if ex&WS_EX_APPWINDOW!=0 { score+=15; }
+            if GetWindow(w,GW_OWNER).map(|o|!o.0.is_null()).unwrap_or(false) { score-=25; }
+            // 尺寸合理性：主窗 400~1800 宽最佳；铺满全屏且无标题=黑屏辅助窗重罚
+            let sw=GetSystemMetrics(SM_CXSCREEN); let sh=GetSystemMetrics(SM_CYSCREEN);
+            if (400..=1800).contains(&width) && (300..=1400).contains(&height) { score+=25; }
+            if width>sw*9/10 && height>sh*9/10 {
+                if title.is_empty() { score-=80; } else { score-=10; }
+            }
+            if title.is_empty() { score-=35; }
+            // 标题/类名加分（不记标题内容进日志，只记长度与是否命中应用名）
+            let app_title=match kind{
+                Kind::Qq=>title=="QQ"||title.starts_with("QQ")||title=="TIM",
+                Kind::Wechat=>title.contains("微信")||title=="WeChat",
+                Kind::WxWork=>title.contains("企业微信"),
+                Kind::Dingtalk=>title.contains("钉钉")||title.contains("DingTalk"),
+                Kind::Outlook=>title.contains("Outlook"),
+            };
+            if app_title { score+=50; }
+            else if !title.is_empty() { score+=15; } // 聊天窗标题也算真窗
+            let main_class=match kind{
+                Kind::Qq=>cl=="chrome_widgetwin_1"||cl.contains("txguifoundation"),
+                Kind::Wechat=>cl.contains("wechat")||cl=="chrome_widgetwin_1",
+                _=>false,
+            };
+            if main_class { score+=20; }
+            if w.0 as isize==notice_hwnd && score>=40 { score+=10; }
+            Some((score,format!("class={class} title_len={} app_title={app_title} {width}x{height} vis={} iconic={}",
+                title.chars().count(),IsWindowVisible(w).as_bool(),IsIconic(w).as_bool())))
+        }
+    }
     fn kind_of(hwnd: HWND) -> Option<Kind> {
         let mut pid=0u32;
         unsafe { GetWindowThreadProcessId(hwnd,Some(&mut pid)); }

@@ -485,7 +485,7 @@ impl App {
         let bytes = b64_decode(b64)?;
         // 内存优化：图标显示最大 64px，纹理封顶 128px（原图多大都不全量进显存/内存）
         let img = image::load_from_memory(&bytes).ok()?
-            .thumbnail(128,128).to_rgba8();
+            .thumbnail(96,96).to_rgba8();
         // 电量图标 100 张只留当前+充电，旧的释放（TextureHandle drop 即释放）
         if key.starts_with("battery-") && key!="battery-charging" {
             self.textures.retain(|k,_| !k.starts_with("battery-") || k=="battery-charging" || k==key);
@@ -1219,7 +1219,7 @@ impl eframe::App for App {
             }
         }
         // 内存日志：每 60s 报工作集/私有内存/纹理数到 memory.log，优化有据可查
-        if self.mem_log_at.map(|t|t.elapsed()>Duration::from_secs(15)).unwrap_or(true) {
+        if self.mem_log_at.map(|t|t.elapsed()>Duration::from_secs(5)).unwrap_or(true) {
             self.mem_log_at=Some(Instant::now());
             if !self.expanded { system::trim_working_set(); }
             system::log_memory(self.textures.len());
@@ -2118,7 +2118,7 @@ impl App {
                     // 内存泄漏根治：旧封面纹理全删（旧版每首歌留一张全尺寸纹理永不释放），
                     // 新封面封顶 160px（显示 64px，2.5 倍足够清晰）
                     self.textures.retain(|k,_| !k.starts_with("cover-"));
-                    let rgba = img.thumbnail(160,160).to_rgba8();
+                    let rgba = img.thumbnail(128,128).to_rgba8();
                     let (iw, ih) = rgba.dimensions();
                     let color = egui::ColorImage::from_rgba_unmultiplied(
                         [iw as usize, ih as usize], rgba.as_raw());

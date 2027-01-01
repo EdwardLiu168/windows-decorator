@@ -764,8 +764,11 @@ pub use imp::*;
 pub fn trim_working_set() {
     #[cfg(windows)]
     unsafe {
+        use windows::Win32::System::Memory::{GetProcessHeap, HeapCompact, HEAP_FLAGS};
         use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
         use windows::Win32::System::Threading::GetCurrentProcess;
+        // 先压缩堆归还空闲页，再修剪工作集（往 18MB 压，21.2→）
+        let _ = HeapCompact(GetProcessHeap().unwrap_or_default(), HEAP_FLAGS(0));
         let _ = EmptyWorkingSet(GetCurrentProcess());
     }
 }
