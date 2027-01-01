@@ -122,7 +122,7 @@ struct App {
     notice_icon_rects: Vec<Rect>,
     // 图标跳动根治：每应用图标位置/尺寸/透明度独立弹簧平滑，目标跳变不许硬跳
     notice_anim: std::collections::HashMap<&'static str,[f32;4]>, notice_anim_at: Option<Instant>,
-    notice_empty_since: Option<Instant>,
+    notice_empty_since: Option<Instant>, mem_log_at: Option<Instant>,
     dnd_p: f32, dnd_v: f32, dnd_last: Option<Instant>,
     batt_p: f32, batt_v: f32, batt_last: Option<Instant>, batt_init: bool,
     notice_rx: Receiver<Vec<notify::Notice>>,
@@ -425,7 +425,7 @@ impl App {
             page_anim_at: None,
             page_dir: 1.0,
             mode_cache: None,
-            notices: Vec::new(), last_notices: Vec::new(), notice_icon_rects: Vec::new(), notice_anim: Default::default(), notice_anim_at: None, notice_empty_since: None, dnd_p: 0.0, dnd_v: 0.0, dnd_last: None, batt_p: 0.0, batt_v: 0.0, batt_last: None, batt_init: false,
+            notices: Vec::new(), last_notices: Vec::new(), notice_icon_rects: Vec::new(), notice_anim: Default::default(), notice_anim_at: None, notice_empty_since: None, mem_log_at: None, dnd_p: 0.0, dnd_v: 0.0, dnd_last: None, batt_p: 0.0, batt_v: 0.0, batt_last: None, batt_init: false,
             notice_rx: { let (tx,rx)=channel(); notify::start(tx); rx },
         }
     }
@@ -463,7 +463,13 @@ impl App {
     fn texture(&mut self, ctx: &egui::Context, key: &str, b64: &str) -> Option<egui::TextureId> {
         if let Some(t) = self.textures.get(key) { return Some(t.id()); }
         let bytes = b64_decode(b64)?;
-        let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+        // 内存优化：图标显示最大 64px，纹理封顶 128px（原图多大都不全量进显存/内存）
+        let img = image::load_from_memory(&bytes).ok()?
+            .thumbnail(128,128).to_rgba8();
+        // 电量图标 100 张只留当前+充电，旧的释放（TextureHandle drop 即释放）
+        if key.starts_with("battery-") && key!="battery-charging" {
+            self.textures.retain(|k,_| !k.starts_with("battery-") || k=="battery-charging" || k==key);
+        }
         let (w, h) = img.dimensions();
         let color = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
         let tex = ctx.load_texture(key.to_string(), color, egui::TextureOptions::LINEAR);
@@ -567,6 +573,14 @@ fn install_fonts(ctx: &egui::Context) {
             }
         }
         if fonts.font_data.contains_key("yahei") {
+            // 内存优化：雅黑在场就丢掉 egui 自带默认字体（Ubuntu/emoji 等几 MB + 字形图集）
+            let keep: Vec<String> = fonts.font_data.keys()
+                .filter(|k| !matches!(k.as_str(),"yahei"|"yahei-bold"|"segoe"|"segoe-sb"|"mdl2"))
+                .cloned().collect();
+            for k in keep { fonts.font_data.remove(&k); }
+            for fam in fonts.families.values_mut() {
+                fam.retain(|n| fonts.font_data.contains_key(n));
+            }
             fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "yahei".into());
             // 等宽数字（第 12 条）：Segoe UI 数字 tabular，中文回退雅黑
             let mono = fonts.families.entry(egui::FontFamily::Monospace).or_default();
@@ -1136,6 +1150,11 @@ impl eframe::App for App {
             if (self.notice_p-tgt).abs()<0.002 && self.notice_v.abs()<0.03 {
                 self.notice_p=tgt; self.notice_v=0.0;
             }
+        }
+        // 内存日志：每 60s 报工作集/私有内存/纹理数到 memory.log，优化有据可查
+        if self.mem_log_at.map(|t|t.elapsed()>Duration::from_secs(60)).unwrap_or(true) {
+            self.mem_log_at=Some(Instant::now());
+            system::log_memory(self.textures.len());
         }
         // 满帧动画；静止 50ms 刷新（胶囊图标动画/托盘/穿透判定，第 53 条）
         if animating || self.media.playing || self.power_notice.is_some()
@@ -2028,7 +2047,10 @@ impl App {
                 if self.textures.contains_key(&key) {
                     self.draw_tex(ui, cover, &key, "");
                 } else if let Ok(img) = image::load_from_memory(&self.media.cover) {
-                    let rgba = img.to_rgba8();
+                    // 内存泄漏根治：旧封面纹理全删（旧版每首歌留一张全尺寸纹理永不释放），
+                    // 新封面封顶 160px（显示 64px，2.5 倍足够清晰）
+                    self.textures.retain(|k,_| !k.starts_with("cover-"));
+                    let rgba = img.thumbnail(160,160).to_rgba8();
                     let (iw, ih) = rgba.dimensions();
                     let color = egui::ColorImage::from_rgba_unmultiplied(
                         [iw as usize, ih as usize], rgba.as_raw());

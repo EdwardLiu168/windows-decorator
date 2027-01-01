@@ -757,3 +757,30 @@ pub mod imp {
 }
 
 pub use imp::*;
+
+/// 内存占用日志（工作集/私有），写 %AppData%\WindowsDecorator\memory.log
+pub fn log_memory(textures: usize) {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::ProcessStatus::*;
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        let mut pmc = PROCESS_MEMORY_COUNTERS_EX::default();
+        pmc.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+        if GetProcessMemoryInfo(GetCurrentProcess(),
+            &mut pmc as *mut _ as *mut PROCESS_MEMORY_COUNTERS, pmc.cb).is_ok() {
+            if let Ok(d) = std::env::var("APPDATA") {
+                let dir = format!("{d}\\WindowsDecorator");
+                let _ = std::fs::create_dir_all(&dir);
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true)
+                    .open(format!("{dir}\\memory.log")) {
+                    let _ = writeln!(f, "working_set={:.1}MB private={:.1}MB textures={}",
+                        pmc.WorkingSetSize as f64/1048576.0,
+                        pmc.PrivateUsage as f64/1048576.0, textures);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = textures;
+}
