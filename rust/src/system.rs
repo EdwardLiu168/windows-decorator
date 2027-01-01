@@ -432,8 +432,70 @@ pub mod imp {
         }
         false
     }
-    pub fn brightness_get() -> Option<f32> {
+    // 亮度缓存：WMI 连接/实例路径/入参类/档位只建一次（写线程 thread_local）。
+    // 旧版每次拖动都全连接+三轮枚举+250ms 睡眠+回读，延迟肉眼可见。
+    struct BrightCache {
+        svc: windows::Win32::System::Wmi::IWbemServices,
+        exec_path: windows::core::BSTR,
+        full_path: windows::core::BSTR,
+        in_class: windows::Win32::System::Wmi::IWbemClassObject,
+        levels: Option<Vec<u8>>,
+        last_snapped: Option<i32>,
+    }
+    thread_local! {
+        static BRIGHT_CACHE: std::cell::RefCell<Option<BrightCache>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    fn bright_cache_build() -> Option<BrightCache> {
+        use windows::Win32::System::Wmi::*;
         let svc = wmi_connect()?;
+        let obj = wmi_query_first(&svc, "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE")
+            .or_else(|| wmi_query_first(&svc, "SELECT * FROM WmiMonitorBrightnessMethods"))?;
+        unsafe {
+            let mut path_var = windows::core::VARIANT::default();
+            let _ = obj.Get(PCWSTR(wide("__PATH").as_ptr()), 0, &mut path_var, None, None);
+            let full_path = match windows::core::BSTR::try_from(&path_var) {
+                Ok(p) if !p.is_empty() => p,
+                _ => {
+                    let mut name_var = windows::core::VARIANT::default();
+                    let _ = obj.Get(PCWSTR(wide("InstanceName").as_ptr()), 0, &mut name_var, None, None);
+                    match windows::core::BSTR::try_from(&name_var) {
+                        Ok(n) if !n.is_empty() => windows::core::BSTR::from(
+                            format!("WmiMonitorBrightnessMethods.InstanceName=\"{}\"", n.to_string().replace('\\', "\\\\").replace('"', "\\\""))),
+                        _ => return None,
+                    }
+                }
+            };
+            let mut rel_var = windows::core::VARIANT::default();
+            let _ = obj.Get(PCWSTR(wide("__RELPATH").as_ptr()), 0, &mut rel_var, None, None);
+            let exec_path = windows::core::BSTR::try_from(&rel_var)
+                .ok().filter(|p| !p.is_empty()).unwrap_or_else(|| full_path.clone());
+            let class_path = windows::core::BSTR::from("WmiMonitorBrightnessMethods");
+            let mut class_obj = None;
+            let class_obj = match svc.GetObject(&class_path, Default::default(), None, Some(&mut class_obj), None) {
+                Ok(()) => class_obj,
+                Err(_) => None,
+            };
+            if let Some(c) = &class_obj { blanket(c); }
+            let method_src = class_obj.as_ref().unwrap_or(&obj);
+            let mut in_class = None;
+            method_src.GetMethod(PCWSTR(wide("WmiSetBrightness").as_ptr()), 0,
+                &mut in_class, std::ptr::null_mut()).ok()?;
+            let in_class = in_class?;
+            blanket(&in_class);
+            let levels = brightness_levels(&svc);
+            blog(&format!("brightness cache built levels={levels:?}"));
+            Some(BrightCache { svc, exec_path, full_path, in_class, levels, last_snapped: None })
+        }
+    }
+    pub fn brightness_get() -> Option<f32> {
+        // 复用缓存连接读，避免每次 1.5s 轮询都重连
+        let svc = BRIGHT_CACHE.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.is_none() { *c = bright_cache_build(); }
+            c.as_ref().map(|b| b.svc.clone())
+        });
+        let svc = match svc { Some(s) => s, None => wmi_connect()? };
         let obj = wmi_query_first(&svc, "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE")
             .or_else(|| wmi_query_first(&svc, "SELECT CurrentBrightness FROM WmiMonitorBrightness"))?;
         variant_u8(&obj, "CurrentBrightness").map(|v| v as f32 / 100.0)
@@ -463,105 +525,46 @@ pub mod imp {
         }
     }
     pub fn brightness_set(v: f32) {
-        use windows::Win32::System::Wmi::*;
-        let Some(svc) = wmi_connect() else {
-            eprintln!("[brightness] connect failed"); return;
-        };
-        let Some(obj) = wmi_query_first(&svc, "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE")
-            .or_else(|| wmi_query_first(&svc, "SELECT * FROM WmiMonitorBrightnessMethods"))
-        else { eprintln!("[brightness] no WmiMonitorBrightnessMethods instance (内屏?)"); return; };
-        unsafe {
-            let mut path_var = windows::core::VARIANT::default();
-            if obj.Get(PCWSTR(wide("__PATH").as_ptr()), 0, &mut path_var, None, None).is_err() {
-                eprintln!("[brightness] __PATH read failed"); return;
-            }
-            let path = match windows::core::BSTR::try_from(&path_var) {
-                Ok(p) if !p.is_empty() => p,
+        // 热路径：缓存连接/实例/入参类/档位，只 SpawnInstance+Put+ExecMethod。
+        // 不再睡眠回读、不再每写落日志；Exec 失败才失效缓存重建一次，再不行 IOCTL 兜底。
+        let target = (v.clamp(0.0, 1.0) * 100.0).round() as i32;
+        for attempt in 0..2 {
+            let result = BRIGHT_CACHE.with(|c| {
+                let mut c = c.borrow_mut();
+                if c.is_none() { *c = bright_cache_build(); }
+                let b = c.as_mut()?;
+                let snapped = b.levels.as_ref()
+                    .and_then(|levels| levels.iter().copied()
+                        .min_by_key(|l| (*l as i32 - target).abs()))
+                    .map(|l| l as i32).unwrap_or(target);
+                if b.last_snapped == Some(snapped) { return Some(true); } // 同档位不重复写
+                unsafe {
+                    let in_inst = b.in_class.SpawnInstance(0).ok()?;
+                    blanket(&in_inst);
+                    let _ = in_inst.Put(PCWSTR(wide("Timeout").as_ptr()), 0,
+                        &windows::core::VARIANT::from(1u32), 0);
+                    let _ = in_inst.Put(PCWSTR(wide("Brightness").as_ptr()), 0,
+                        &windows::core::VARIANT::from(snapped.clamp(0, 100) as u8), 0);
+                    let method = windows::core::BSTR::from("WmiSetBrightness");
+                    let mut out_obj = None;
+                    let ok = b.svc.ExecMethod(&b.exec_path, &method, Default::default(), None,
+                        &in_inst, Some(&mut out_obj), None).is_ok()
+                        || b.svc.ExecMethod(&b.full_path, &method, Default::default(), None,
+                            &in_inst, Some(&mut out_obj), None).is_ok();
+                    if ok { b.last_snapped = Some(snapped); }
+                    Some(ok)
+                }
+            });
+            match result {
+                Some(true) => return,
                 _ => {
-                    // __PATH 为空时用 InstanceName 拼相对路径（部分机型如此）
-                    let mut name_var = windows::core::VARIANT::default();
-                    let _ = obj.Get(PCWSTR(wide("InstanceName").as_ptr()), 0, &mut name_var, None, None);
-                    match windows::core::BSTR::try_from(&name_var) {
-                        Ok(n) if !n.is_empty() => windows::core::BSTR::from(
-                            format!("WmiMonitorBrightnessMethods.InstanceName=\"{}\"", n.to_string().replace('\\', "\\\\").replace('"', "\\\""))),
-                        _ => { eprintln!("[brightness] no instance path"); return; }
+                    BRIGHT_CACHE.with(|c| *c.borrow_mut() = None);
+                    if attempt == 1 {
+                        blog(&format!("wmi exec failed twice target={target}, ioctl fallback"));
+                        let ok = brightness_set_ioctl(target.clamp(0, 100) as u8);
+                        blog(&format!("ioctl ok={ok} target={target}"));
                     }
                 }
-            };
-            eprintln!("[brightness] set {v:.2} via {path}");
-            // 规范路径：从类对象 GetMethod 取入参类（实例上 GetMethod 部分机型返回无效操作，
-            // C# InvokeMethod 内部走的也是类定义）
-            let class_path = windows::core::BSTR::from("WmiMonitorBrightnessMethods");
-            let mut class_obj = None;
-            let class_obj = match svc.GetObject(&class_path, Default::default(), None, Some(&mut class_obj), None) {
-                Ok(()) => class_obj,
-                Err(e) => { eprintln!("[brightness] GetObject class failed: {e:?}"); None }
-            };
-            if let Some(c) = &class_obj { blanket(c); }
-            let method_src = class_obj.as_ref().unwrap_or(&obj);
-            let mut in_class = None;
-            if let Err(e) = method_src.GetMethod(PCWSTR(wide("WmiSetBrightness").as_ptr()), 0,
-                             &mut in_class, std::ptr::null_mut()) {
-                eprintln!("[brightness] GetMethod failed: {e:?}"); return;
-            }
-            let Some(in_class) = in_class else { return };
-            blanket(&in_class);
-            let Ok(in_inst) = in_class.SpawnInstance(0) else { return };
-            blanket(&in_inst);
-            let target = (v.clamp(0.0, 1.0) * 100.0).round() as i32;
-            let levels_dbg = brightness_levels(&svc); blog(&format!("levels={levels_dbg:?} exec_path_pending")); let snapped = levels_dbg
-                .and_then(|levels| levels.into_iter()
-                    .min_by_key(|l| (*l as i32 - target).abs()))
-                .map(|l| l as i32)
-                .unwrap_or(target);
-            let var_t = windows::core::VARIANT::from(1u32);
-            if let Err(e) = in_inst.Put(PCWSTR(wide("Timeout").as_ptr()), 0, &var_t, 0) {
-                eprintln!("[brightness] Put Timeout failed: {e:?}");
-            }
-            let var_b = windows::core::VARIANT::from(snapped.clamp(0, 100) as u8);
-            if let Err(e) = in_inst.Put(PCWSTR(wide("Brightness").as_ptr()), 0, &var_b, 0) {
-                eprintln!("[brightness] Put Brightness failed: {e:?}");
-            }
-            let method = windows::core::BSTR::from("WmiSetBrightness");
-            let mut out_obj = None;
-            // 95: __PATH may be full path ExecMethod rejects on some drivers;
-            // C# InvokeMethod uses instance relpath. Try __RELPATH first.
-            let mut rel_var = windows::core::VARIANT::default();
-            let _ = obj.Get(PCWSTR(wide("__RELPATH").as_ptr()), 0, &mut rel_var, None, None);
-            let exec_path = windows::core::BSTR::try_from(&rel_var)
-                .ok().filter(|p| !p.is_empty()).unwrap_or_else(|| path.clone());
-            eprintln!("[brightness] exec via {exec_path}");
-            match svc.ExecMethod(&exec_path, &method, Default::default(), None,
-                                 &in_inst, Some(&mut out_obj), None) {
-                Ok(()) => {
-                    if let Some(out) = out_obj {
-                        if let Some(rv) = variant_u8(&out, "ReturnValue") {
-                            if rv != 0 {
-                                blog(&format!("WmiSetBrightness ReturnValue={rv} target={snapped}"));
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    eprintln!("[brightness] ExecMethod relpath failed: {e:?} target={snapped}, retry full path");
-                    let mut out2 = None;
-                    match svc.ExecMethod(&path, &method, Default::default(), None,
-                                         &in_inst, Some(&mut out2), None) {
-                        Ok(()) => eprintln!("[brightness] full-path ExecMethod ok target={snapped}"),
-                        Err(e2) => eprintln!("[brightness] ExecMethod failed: {e2:?} target={snapped}"),
-                    }
-                }
-            }
-            // 99: 写后回读验证，没变就走 IOCTL 新路径并落日志文件
-            std::thread::sleep(std::time::Duration::from_millis(250));
-            let rb = brightness_get();
-            blog(&format!("wmi set target={snapped} readback={rb:?}"));
-            let changed = rb.map(|v| (v * 100.0 - snapped as f32).abs() <= 2.0).unwrap_or(false);
-            if !changed {
-                blog("wmi readback unchanged, trying IOCTL fallback");
-                let ok = brightness_set_ioctl(snapped.clamp(0, 100) as u8);
-                std::thread::sleep(std::time::Duration::from_millis(250));
-                blog(&format!("ioctl ok={ok} readback={:?} target={snapped}", brightness_get()));
             }
         }
     }

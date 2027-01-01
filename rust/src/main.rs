@@ -297,7 +297,16 @@ impl App {
             loop {
                 match bright_set_rx.recv_timeout(Duration::from_millis(200)) {
                     Ok(mut v) => {
-                        while let Ok(nv) = bright_set_rx.try_recv() { v = nv; } // 只写最新
+                        // 拖动节流合并：35ms 窗口内只保留最新值，一次写入跟手不排队
+                        let deadline = Instant::now() + Duration::from_millis(35);
+                        loop {
+                            let remain = deadline.saturating_duration_since(Instant::now());
+                            if remain.is_zero() { break; }
+                            match bright_set_rx.recv_timeout(remain) {
+                                Ok(nv) => v = nv,
+                                Err(_) => break,
+                            }
+                        }
                         system::brightness_set(v);
                         last_get = Instant::now() - Duration::from_secs(2);
                     }
