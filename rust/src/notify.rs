@@ -101,7 +101,48 @@ pub fn activate_kind(kind: Kind, hwnd: isize) {
         let _=EnumWindows(Some(cb),LPARAM(&mut st as *mut _ as isize));
         if st.1!=0 { activate(st.1); }
         else if IsWindow(h).as_bool() { activate(hwnd); }
-        else if kind==Kind::Dingtalk||kind==Kind::WxWork {
+        else {
+            // QQ 主窗常藏托盘（不可见非最小化）且闪烁临时窗已销毁：
+            // 找该应用任意窗口（含隐藏，面积最大）Show+前台；再不行
+            // 按运行进程 exe 路径 ShellExecute 拉起（单实例唤出主窗）。
+            unsafe extern "system" fn cb2(w:HWND,l:LPARAM)->BOOL{
+                let st=&mut *(l.0 as *mut (Kind,isize,i64));
+                if imp::kind_of_pub(w)==Some(st.0) {
+                    let mut r=RECT::default();
+                    if GetWindowRect(w,&mut r).is_ok() {
+                        let area=((r.right-r.left) as i64)*((r.bottom-r.top) as i64);
+                        if area>st.2 && area>10000 { st.1=w.0 as isize; st.2=area; }
+                    }
+                }
+                BOOL(1)
+            }
+            let mut st2=(kind,0isize,0i64);
+            let _=EnumWindows(Some(cb2),LPARAM(&mut st2 as *mut _ as isize));
+            if st2.1!=0 {
+                let wh=HWND(st2.1 as *mut _);
+                let _=ShowWindow(wh,SW_RESTORE);
+                let _=ShowWindow(wh,SW_SHOW);
+                activate(st2.1);
+            } else if let Some(exe)=imp::exe_path_of_kind(kind) {
+                use windows::Win32::UI::Shell::ShellExecuteW;
+                let op:Vec<u16>="open\0".encode_utf16().collect();
+                let f:Vec<u16>=exe.encode_utf16().chain([0]).collect();
+                let _=ShellExecuteW(None,windows::core::PCWSTR(op.as_ptr()),
+                    windows::core::PCWSTR(f.as_ptr()),windows::core::PCWSTR::null(),
+                    windows::core::PCWSTR::null(),SW_SHOWNORMAL);
+            } else {
+                // 进程没在跑：按名拉起（钉钉/企微/Outlook/QQ/微信）
+                use windows::Win32::UI::Shell::ShellExecuteW;
+                let op:Vec<u16>="open\0".encode_utf16().collect();
+                let exe=match kind{Kind::Dingtalk=>"DingTalk.exe\0",Kind::WxWork=>"WXWork.exe\0",
+                    Kind::Outlook=>"olk.exe\0",Kind::Qq=>"QQ.exe\0",Kind::Wechat=>"Weixin.exe\0"};
+                let f:Vec<u16>=exe.encode_utf16().collect();
+                let _=ShellExecuteW(None,windows::core::PCWSTR(op.as_ptr()),
+                    windows::core::PCWSTR(f.as_ptr()),windows::core::PCWSTR::null(),
+                    windows::core::PCWSTR::null(),SW_SHOWNORMAL);
+            }
+        }
+        if false {
             use windows::Win32::UI::Shell::ShellExecuteW;
             let op:Vec<u16>="open\0".encode_utf16().collect();
             let exe=if kind==Kind::Dingtalk{"DingTalk.exe\0"}else{"WXWork.exe\0"};
@@ -110,7 +151,7 @@ pub fn activate_kind(kind: Kind, hwnd: isize) {
                 windows::core::PCWSTR(f.as_ptr()),windows::core::PCWSTR::null(),
                 windows::core::PCWSTR::null(),SW_SHOWNORMAL);
         }
-        else if kind==Kind::Outlook {
+        else if false {
             // 新版 Outlook 后台收邮件无窗口：点图标拉起 olk
             use windows::Win32::UI::Shell::ShellExecuteW;
             let op:Vec<u16>="open\0".encode_utf16().collect();
@@ -183,6 +224,37 @@ mod imp {
         static KIND_CACHE: std::cell::RefCell<HashMap<u32,Option<Kind>>> =
             std::cell::RefCell::new(HashMap::new());
     }
+    pub fn exe_path_of_kind(kind: Kind) -> Option<String> {
+        // Toolhelp 找该应用进程，QueryFullProcessImageNameW 取 exe 全路径
+        use windows::Win32::System::Diagnostics::ToolHelp::*;
+        use windows::Win32::System::Threading::*;
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
+            let mut e = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut out = None;
+            if Process32FirstW(snap, &mut e).is_ok() {
+                loop {
+                    let name = String::from_utf16_lossy(&e.szExeFile)
+                        .trim_end_matches('\0').to_ascii_lowercase();
+                    if kind_of_name(&name) == Some(kind) {
+                        if let Ok(proc) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, e.th32ProcessID) {
+                            let mut buf = [0u16; 1024];
+                            let mut len = buf.len() as u32;
+                            if QueryFullProcessImageNameW(proc, PROCESS_NAME_WIN32,
+                                windows::core::PWSTR(buf.as_mut_ptr()), &mut len).is_ok() {
+                                out = Some(String::from_utf16_lossy(&buf[..len as usize]));
+                            }
+                            let _ = windows::Win32::Foundation::CloseHandle(proc);
+                        }
+                        if out.is_some() { break; }
+                    }
+                    if Process32NextW(snap, &mut e).is_err() { break; }
+                }
+            }
+            let _ = windows::Win32::Foundation::CloseHandle(snap);
+            out
+        }
+    }
     pub fn kind_of_pub(hwnd: HWND) -> Option<Kind> { kind_of(hwnd) }
     fn kind_of(hwnd: HWND) -> Option<Kind> {
         let mut pid=0u32;
@@ -194,13 +266,9 @@ mod imp {
             if c.len()>512 { c.clear(); } c.insert(pid,k); });
         k
     }
-    fn kind_of_uncached(hwnd: HWND) -> Option<Kind> {
-        // 保险匹配（Edward 没装钉钉/企微测不了）：精确名 + 关键词兜底，
-        // 各版本进程名变体（DingTalkApp/WXWork/WeCom 等）都认；
-        // 顺序要紧：wxwork 先于 wechat，防企业微信被误认微信
-        let name=proc_name(hwnd)?;
-        let n=name.as_str();
-        let k=match n{
+    fn kind_of_name(name: &str) -> Option<Kind> {
+        let n=name;
+        match n{
             "qq.exe"|"tim.exe"=>Some(Kind::Qq),
             "weixin.exe"|"wechat.exe"=>Some(Kind::Wechat),
             "wxwork.exe"|"wecom.exe"=>Some(Kind::WxWork),
@@ -211,7 +279,14 @@ mod imp {
             _ if n.contains("weixin")||n.contains("wechat")=>Some(Kind::Wechat),
             _ if n.contains("outlook")||n.starts_with("olk")=>Some(Kind::Outlook),
             _=>None,
-        };
+        }
+    }
+    fn kind_of_uncached(hwnd: HWND) -> Option<Kind> {
+        // 保险匹配（Edward 没装钉钉/企微测不了）：精确名 + 关键词兜底，
+        // 各版本进程名变体（DingTalkApp/WXWork/WeCom 等）都认；
+        // 顺序要紧：wxwork 先于 wechat，防企业微信被误认微信
+        let name=proc_name(hwnd)?;
+        let k=kind_of_name(&name);
         if k.is_some() { log(&format!("proc match name={name} kind={}",k.unwrap().key())); }
         k
     }
