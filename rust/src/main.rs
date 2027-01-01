@@ -1844,14 +1844,16 @@ impl App {
         let show_ns = if !ns.is_empty() { ns.clone() } else { self.last_notices.clone() };
         if !show_ns.is_empty() && self.notice_p > 0.02 {
             let n = show_ns.len() as f32;
-            // 顶栏空区可用宽：左天气区与右日期/电量区之间，约束不溢出
-            let avail = (content.width() - 300.0).max(90.0);
-            let notice_w = (n * 32.0 + 76.0).min(avail);
-            let gap = 18.0;
-            let total = clock_w + gap + notice_w;
+            // Edward: 还是太挤，时间直接挪到天气右边，通知区独占中间空区宽裕不挤
             let e = self.notice_p.clamp(0.0, 1.0);
             let ease = e * e * (3.0 - 2.0 * e);
-            let time_cx = content.center().x - (total / 2.0 - clock_w / 2.0) * ease;
+            // 天气区约 min.x..+62（图标+温度），时间左缘落在 +74
+            let time_target_cx = content.min.x + 74.0 + clock_w / 2.0;
+            let time_cx = content.center().x + (time_target_cx - content.center().x) * ease;
+            let gap = 22.0;
+            // 通知可用宽：时间右侧到日期/电量区（约右留 200）之间
+            let avail = (content.max.x - 200.0 - (time_target_cx + clock_w / 2.0 + gap)).max(90.0);
+            let notice_w = (n * 36.0 + 84.0).min(avail);
             p.text(pos2(time_cx, cy), Align2::CENTER_CENTER, &clock, digits(15.0), Color32::WHITE);
             let nx = time_cx + clock_w / 2.0 + gap;
             self.draw_notices_at(ui, nx, cy, notice_w, &show_ns);
