@@ -190,7 +190,7 @@ fn fetch_qingchuan(city: &str) -> Option<Weather> {
         w.hourly = hs.iter().take(24).enumerate().map(|(i, h)| HourItem {
             time: if i == 0 { "现在".into() } else {
                 let t = pick_s(h, &["time", "hour", "fx_time", "datetime"]);
-                t.get(11..13).map(|hh| format!("{}:00", hh.trim_start_matches('0'))).unwrap_or(t)
+                t.get(11..13).and_then(|hh| hh.parse::<u32>().ok()).map(|hh| format!("{hh}:00")).unwrap_or(t)
             },
             temp: pick_f(h, &["temp", "temperature"]),
             code: text_code(&pick_s(h, &["text", "weather", "condition"])),
@@ -280,7 +280,7 @@ fn fetch_open_meteo(lat: f64, lon: f64, city: &str) -> Option<Weather> {
         let cur_h = s(&cur["time"]).get(11..13).and_then(|x| x.parse::<usize>().ok()).unwrap_or(0);
         for (n, i) in (cur_h..times.len().min(cur_h + 24)).enumerate() {
             w.hourly.push(HourItem {
-                time: if n == 0 { "现在".into() } else { format!("{}:00", s(&times[i]).get(11..13).unwrap_or("").trim_start_matches('0')) },
+                time: if n == 0 { "现在".into() } else { format!("{}:00", s(&times[i]).get(11..13).and_then(|x| x.parse::<u32>().ok()).unwrap_or(0)) },
                 temp: f(&h["temperature_2m"][i]),
                 code: h["weather_code"][i].as_i64().unwrap_or(2) as i32,
                 precip_prob: f(&h["precipitation_probability"][i]),
