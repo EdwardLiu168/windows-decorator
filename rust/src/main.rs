@@ -2801,8 +2801,8 @@ fn style_child(ui: &mut egui::Ui, accent: Color32) {
     sc.floating_width = 3.0;
     sc.handle_min_length = 28.0;
     sc.bar_inner_margin = 2.0;
-    // 内容距岛右缘 18px，负外边距把竖条推到岛最右侧（右缘内 5px）
-    sc.bar_outer_margin = -13.0;
+    // 竖条内缩到岛右缘内 ~14px：旧版推到右缘内 5px 压住圆角边缘
+    sc.bar_outer_margin = -4.0;
     let v = &mut ui.style_mut().visuals;
     v.override_text_color = Some(Color32::WHITE);
     v.extreme_bg_color = Color32::from_rgba_unmultiplied(255, 255, 255, 24);
