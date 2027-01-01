@@ -67,6 +67,11 @@ pub fn activate_kind(kind: Kind, hwnd: isize) {
         activate(best); return;
     }
     // 没有可信主窗：绝不乱 Show 隐藏辅助窗，拉起 exe 靠单实例唤出真主窗
+    // QQ 已在运行还拉 exe 会弹登录窗（Edward 实测已登录也弹），宁可不动
+    if kind==Kind::Qq && imp::exe_path_of_kind(kind).is_some() {
+        imp::log("activate kind=qq no panel candidate, skip exe launch (login window)");
+        return;
+    }
     imp::log(&format!("activate kind={} no main window, launching exe",kind.key()));
     unsafe {
         use windows::Win32::UI::Shell::ShellExecuteW;
@@ -199,8 +204,32 @@ mod imp {
         // 1200x900/1413x1163 隐藏窗评分最高，硬 Show 打开的就是错窗/黑窗。
         // 只有可见或最小化的窗才可信；全隐藏时返回 None，拉 exe 靠
         // 单实例唤出真主窗，绝不乱 Show 隐藏辅助窗。
-        st.2.first().filter(|(score,_,desc)|*score>=40
-            && (desc.contains("vis=true")||desc.contains("iconic=true"))).map(|(_,h,_)|*h)
+        if let Some((_,h,_))=st.2.iter().find(|(score,_,desc)|*score>=40
+            && (desc.contains("vis=true")||desc.contains("iconic=true"))) {
+            return Some(*h);
+        }
+        // 日志实证续（2027-01-01）：全隐藏时拉 QQ.exe 单实例唤出的是
+        // 登录窗（已登录也弹），不能再拉 exe。候选里 564x1221 窄高窗
+        // 是 QQ 主面板（收进托盘时隐藏），1200x900/1413x1163 是聊天/
+        // 辅助窗，420x216 是登录窗。从未试过窄高主面板——优先 Show 它。
+        // 通用规则：隐藏窗只 Show 窄高面板形（宽380~780高>=700标题命中），
+        // 登录形小窗（高<400）永不选。
+        for (score,h,desc) in &st.2 {
+            // desc 含 "WxH"，解析尺寸
+            let dims=desc.split_whitespace().find(|t|t.contains('x')
+                && t.chars().next().map(|c|c.is_ascii_digit()).unwrap_or(false));
+            if let Some(d)=dims {
+                let mut it=d.split('x');
+                let w: i32=it.next().and_then(|s|s.parse().ok()).unwrap_or(0);
+                let ht: i32=it.next().and_then(|s|s.parse().ok()).unwrap_or(0);
+                if *score>=40 && (380..=780).contains(&w) && ht>=700
+                    && desc.contains("app_title=true") {
+                    log(&format!("activate kind={} hidden panel hwnd={h} {w}x{ht}",kind.key()));
+                    return Some(*h);
+                }
+            }
+        }
+        None
     }
     fn score_window(kind: Kind, w: HWND, notice_hwnd: isize) -> Option<(i32,String)> {
         unsafe {
