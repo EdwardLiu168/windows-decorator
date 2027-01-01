@@ -1762,8 +1762,8 @@ impl App {
         if !self.batt_init { self.batt_p = target; self.batt_init = true; }
         let now = Instant::now();
         let dt = self.batt_last.map(|t| now.duration_since(t).as_secs_f32()).unwrap_or(0.0);
+        self.batt_last = Some(now); // 必须无条件更新，否则首次 None 时 dt 恒 0、弹簧永不启动、图标冻住
         if dt > 0.001 {
-            self.batt_last = Some(now);
             let mut rem = dt.clamp(0.0005, 1.0/30.0);
             while rem > 0.0 { let h = rem.min(1.0/480.0);
                 let f = 300.0*(target-self.batt_p) - 24.0*self.batt_v;
