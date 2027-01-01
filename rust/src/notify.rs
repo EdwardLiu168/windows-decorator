@@ -52,8 +52,7 @@ mod imp {
     use std::collections::HashMap;
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::*;
-    use windows::Win32::System::ProcessStatus::GetModuleBaseNameW;
-    use windows::Win32::System::Threading::*;
+        use windows::Win32::System::Threading::*;
     #[link(name="user32")]
     extern "system" { fn RegisterShellHookWindow(hwnd: HWND) -> BOOL; }
     use windows::Win32::UI::WindowsAndMessaging::*;
@@ -68,32 +67,43 @@ mod imp {
                 .open(format!("{dir}\\notify.log")){let _=writeln!(f,"{m}");}
         }
     }
+    // 根因修复：GetModuleBaseNameW 需要 PROCESS_VM_READ，LIMITED 权限恒失败→proc=None。
+    // 改 QueryFullProcessImageNameW（LIMITED 即可），再兜底 Toolhelp 快照按 pid 查名（免句柄权限）。
     fn proc_name(hwnd: HWND) -> Option<String> {
         unsafe { let mut pid=0u32; GetWindowThreadProcessId(hwnd,Some(&mut pid));
             if pid==0||pid==GetCurrentProcessId(){return None;}
-            let h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid).ok()?;
-            let mut buf=[0u16;260]; let n=GetModuleBaseNameW(h,None,&mut buf);
-            let _=CloseHandle(h); if n==0{return None;}
-            Some(String::from_utf16_lossy(&buf[..n as usize]).to_lowercase()) }
+            if let Ok(h)=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid){
+                let mut buf=[0u16;1024]; let mut size=buf.len() as u32;
+                let ok=QueryFullProcessImageNameW(h,PROCESS_NAME_FORMAT(0),
+                    windows::core::PWSTR(buf.as_mut_ptr()),&mut size).is_ok();
+                let _=CloseHandle(h);
+                if ok&&size>0{
+                    let full=String::from_utf16_lossy(&buf[..size as usize]);
+                    return Some(full.rsplit('\\').next().unwrap_or(&full).to_lowercase());
+                }
+            }
+            snapshot_name(pid) }
+    }
+    fn snapshot_name(pid:u32)->Option<String>{
+        use windows::Win32::System::Diagnostics::ToolHelp::*;
+        unsafe{ let snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0).ok()?;
+            let mut e=PROCESSENTRY32W{dwSize:std::mem::size_of::<PROCESSENTRY32W>() as u32,..Default::default()};
+            let mut out=None;
+            if Process32FirstW(snap,&mut e).is_ok(){ loop{
+                if e.th32ProcessID==pid{
+                    let end=e.szExeFile.iter().position(|&c|c==0).unwrap_or(e.szExeFile.len());
+                    out=Some(String::from_utf16_lossy(&e.szExeFile[..end]).to_lowercase()); break; }
+                if Process32NextW(snap,&mut e).is_err(){break;} } }
+            let _=CloseHandle(snap); out }
     }
     fn kind_of(hwnd: HWND) -> Option<Kind> {
-        unsafe {
-            let mut pid=0u32; GetWindowThreadProcessId(hwnd,Some(&mut pid));
-            if pid==0||pid==GetCurrentProcessId(){return None;}
-            let h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid).ok()?;
-            let mut buf=[0u16;260];
-            let n=GetModuleBaseNameW(h,None,&mut buf);
-            let _=CloseHandle(h);
-            if n==0{return None;}
-            let name=String::from_utf16_lossy(&buf[..n as usize]).to_lowercase();
-            match name.as_str(){
-                "qq.exe"|"tim.exe"=>Some(Kind::Qq),
-                "weixin.exe"|"wechat.exe"=>Some(Kind::Wechat),
-                "wxwork.exe"=>Some(Kind::WxWork),
-                "dingtalk.exe"|"dingtalkapp.exe"=>Some(Kind::Dingtalk),
-                "outlook.exe"|"olk.exe"=>Some(Kind::Outlook),
-                _=>None,
-            }
+        match proc_name(hwnd)?.as_str(){
+            "qq.exe"|"tim.exe"=>Some(Kind::Qq),
+            "weixin.exe"|"wechat.exe"=>Some(Kind::Wechat),
+            "wxwork.exe"=>Some(Kind::WxWork),
+            "dingtalk.exe"|"dingtalkapp.exe"=>Some(Kind::Dingtalk),
+            "outlook.exe"|"olk.exe"=>Some(Kind::Outlook),
+            _=>None,
         }
     }
 
@@ -120,7 +130,7 @@ mod imp {
                 if r==WAIT_OBJECT_0{
                     while PeekMessageW(&mut msg,None,0,0,PM_REMOVE).as_bool(){
                         if msg.message==shell_msg{
-                            log(&format!("shell code={:#x} proc={:?}",msg.wParam.0,proc_name(HWND(msg.lParam.0 as *mut _))));
+                            if msg.wParam.0==0x8006{log(&format!("shell FLASH proc={:?} kind={:?}",proc_name(HWND(msg.lParam.0 as *mut _)),kind_of(HWND(msg.lParam.0 as *mut _)).map(|k|k.key())));}
                             // HSHELL_FLASH=0x8006，lParam=闪烁窗口
                             if msg.wParam.0==0x8006{
                                 let h=HWND(msg.lParam.0 as *mut _);
@@ -143,7 +153,14 @@ mod imp {
                         if n>0{ let title=String::from_utf16_lossy(&buf[..n as usize]);
                             let unread=title.contains("条新消息")||title.contains("new message")
                                 ||(title.starts_with('(')&&title.contains(')'));
-                            if unread && GetForegroundWindow()!=h{
+                            // 闪烁轮询兜底：ShellHook 漏 FLASH 时靠 WS_FLASHING(0x3) 抓
+                            let mut wi=WINDOWINFO{cbSize:std::mem::size_of::<WINDOWINFO>() as u32,..Default::default()};
+                            let flashing=GetWindowInfo(h,&mut wi).is_ok()
+                                && wi.dwWindowStatus & 0x0002 != 0;
+                            if (unread||flashing) && GetForegroundWindow()!=h{
+                                if !active.contains_key(k.key()){
+                                    log(&format!("fallback kind={} unread={unread} flashing={flashing}",k.key()));
+                                }
                                 active.insert(k.key(),Notice{kind:k,hwnd:h.0 as isize});
                             } }
                     }
