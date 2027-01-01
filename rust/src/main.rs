@@ -120,6 +120,9 @@ struct App {
     mode_cache: Option<(system::DisplayMode, Instant)>,
     notices: Vec<notify::Notice>, last_notices: Vec<notify::Notice>,
     notice_icon_rects: Vec<Rect>,
+    // 图标跳动根治：每应用图标位置/尺寸/透明度独立弹簧平滑，目标跳变不许硬跳
+    notice_anim: std::collections::HashMap<&'static str,[f32;4]>, notice_anim_at: Option<Instant>,
+    notice_empty_since: Option<Instant>,
     dnd_p: f32, dnd_v: f32, dnd_last: Option<Instant>,
     batt_p: f32, batt_v: f32, batt_last: Option<Instant>, batt_init: bool,
     notice_rx: Receiver<Vec<notify::Notice>>,
@@ -422,7 +425,7 @@ impl App {
             page_anim_at: None,
             page_dir: 1.0,
             mode_cache: None,
-            notices: Vec::new(), last_notices: Vec::new(), notice_icon_rects: Vec::new(), dnd_p: 0.0, dnd_v: 0.0, dnd_last: None, batt_p: 0.0, batt_v: 0.0, batt_last: None, batt_init: false,
+            notices: Vec::new(), last_notices: Vec::new(), notice_icon_rects: Vec::new(), notice_anim: Default::default(), notice_anim_at: None, notice_empty_since: None, dnd_p: 0.0, dnd_v: 0.0, dnd_last: None, batt_p: 0.0, batt_v: 0.0, batt_last: None, batt_init: false,
             notice_rx: { let (tx,rx)=channel(); notify::start(tx); rx },
         }
     }
@@ -1102,14 +1105,25 @@ impl eframe::App for App {
         }
         // 通知弹簧：新消息胀开（图标缩放过冲+淡入+滑入），消失缩回，不许蹦
         notify::set_ctx(ctx.clone());
-        while let Ok(n)=self.notice_rx.try_recv(){ self.notices=n; }
+        while let Ok(n)=self.notice_rx.try_recv(){
+            // 闪烁/toast 通道偶发一帧空表会让图标消失又蹦回=跳动；
+            // 空表先宽限 600ms，期间有新表立刻取消（点图标清除走 dismissed 过滤，不受影响）
+            if n.is_empty() && !self.notices.is_empty() {
+                if self.notice_empty_since.is_none() { self.notice_empty_since=Some(Instant::now()); }
+            } else { self.notice_empty_since=None; self.notices=n; }
+        }
+        if self.notice_empty_since.map(|t|t.elapsed()>Duration::from_millis(600)).unwrap_or(false) {
+            self.notice_empty_since=None; self.notices=Vec::new();
+        }
         {
             self.dismissed_kinds.retain(|k| self.notices.iter().any(|n| n.kind==*k));
             let ns=self.active_notices();
             if !ns.is_empty() { self.last_notices=ns.clone(); }
             let key=ns.iter().map(|n|n.kind.key()).collect::<Vec<_>>().join(",");
             if key!=self.notice_key {
-                if !key.is_empty() && !key.split(',').all(|k| self.notice_key.split(',').any(|o|o==k)) {
+                // 只在从无到有时胀开；已有通知再来一家不许把 notice_p 打回，
+                // 否则老图标跟着缩一截再胀回，看着就是跳
+                if !key.is_empty() && self.notice_key.is_empty() {
                     self.notice_p=self.notice_p.min(0.15); self.notice_v=0.0;
                 }
                 self.notice_key=key;
@@ -1587,9 +1601,25 @@ impl App {
         let size = (((avail - text_reserve) / n) - 6.0).clamp(14.0, max_size)
             * (0.55 + 0.45 * np.max(0.0));
         let mut x = x0 + slide;
+        // 每图标独立平滑：多应用插入/胶囊变宽/文字让位导致的目标位置跳变，
+        // 全部变成 ~120ms 滑移，不许一帧跳过去
+        let now_i = Instant::now();
+        let dt = self.notice_anim_at.map(|t| now_i.duration_since(t).as_secs_f32()).unwrap_or(1.0/60.0).clamp(0.0,0.05);
+        self.notice_anim_at = Some(now_i);
+        let k_smooth = 1.0 - (-dt*22.0).exp();
+        self.notice_anim.retain(|key,_| ns.iter().any(|n| n.kind.key()==*key));
         self.notice_icon_rects.clear();
         for ntc in ns {
-            let rect = Rect::from_center_size(pos2(x + size/2.0, cy), vec2(size, size));
+            let target = [x + size/2.0, cy, size, alpha];
+            let cur = self.notice_anim.entry(ntc.kind.key())
+                .or_insert([target[0], target[1], target[2]*0.55, 0.0]);
+            // 目标大幅跳变（大岛↔小岛切换）直接贴合，防图标飞越岛面
+            if (cur[0]-target[0]).abs()>140.0 || (cur[1]-target[1]).abs()>60.0 { *cur=target; }
+            for i in 0..4 { cur[i] += (target[i]-cur[i])*k_smooth; }
+            if (cur[0]-target[0]).abs()<0.05 { cur[0]=target[0]; }
+            if (cur[2]-target[2]).abs()<0.05 { cur[2]=target[2]; }
+            let (cx_i, cy_i, size_i, alpha_i) = (cur[0], cur[1], cur[2], cur[3]);
+            let rect = Rect::from_center_size(pos2((cx_i*2.0).round()/2.0, (cy_i*2.0).round()/2.0), vec2(size_i, size_i));
             let (key, b64) = match ntc.kind {
                 notify::Kind::Qq => ("notify-qq", assets::ICON_NOTIFY_QQ),
                 notify::Kind::Wechat => ("notify-wechat", assets::ICON_NOTIFY_WECHAT),
@@ -1597,7 +1627,7 @@ impl App {
                 notify::Kind::Dingtalk => ("notify-dingtalk", assets::ICON_NOTIFY_DINGTALK),
                 notify::Kind::Outlook => ("notify-outlook", assets::ICON_NOTIFY_OUTLOOK),
             };
-            ui.set_opacity(alpha);
+            ui.set_opacity(alpha_i.clamp(0.0,1.0));
             self.draw_tex(ui, rect, key, b64);
             ui.set_opacity(1.0);
             self.notice_icon_rects.push(rect.expand(4.0));

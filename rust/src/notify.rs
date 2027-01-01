@@ -101,6 +101,15 @@ pub fn activate_kind(kind: Kind, hwnd: isize) {
         let _=EnumWindows(Some(cb),LPARAM(&mut st as *mut _ as isize));
         if st.1!=0 { activate(st.1); }
         else if IsWindow(h).as_bool() { activate(hwnd); }
+        else if kind==Kind::Dingtalk||kind==Kind::WxWork {
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            let op:Vec<u16>="open\0".encode_utf16().collect();
+            let exe=if kind==Kind::Dingtalk{"DingTalk.exe\0"}else{"WXWork.exe\0"};
+            let f:Vec<u16>=exe.encode_utf16().collect();
+            let _=ShellExecuteW(None,windows::core::PCWSTR(op.as_ptr()),
+                windows::core::PCWSTR(f.as_ptr()),windows::core::PCWSTR::null(),
+                windows::core::PCWSTR::null(),SW_SHOWNORMAL);
+        }
         else if kind==Kind::Outlook {
             // 新版 Outlook 后台收邮件无窗口：点图标拉起 olk
             use windows::Win32::UI::Shell::ShellExecuteW;
@@ -186,14 +195,25 @@ mod imp {
         k
     }
     fn kind_of_uncached(hwnd: HWND) -> Option<Kind> {
-        match proc_name(hwnd)?.as_str(){
+        // 保险匹配（Edward 没装钉钉/企微测不了）：精确名 + 关键词兜底，
+        // 各版本进程名变体（DingTalkApp/WXWork/WeCom 等）都认；
+        // 顺序要紧：wxwork 先于 wechat，防企业微信被误认微信
+        let name=proc_name(hwnd)?;
+        let n=name.as_str();
+        let k=match n{
             "qq.exe"|"tim.exe"=>Some(Kind::Qq),
             "weixin.exe"|"wechat.exe"=>Some(Kind::Wechat),
-            "wxwork.exe"=>Some(Kind::WxWork),
+            "wxwork.exe"|"wecom.exe"=>Some(Kind::WxWork),
             "dingtalk.exe"|"dingtalkapp.exe"=>Some(Kind::Dingtalk),
             "outlook.exe"|"olk.exe"|"olkbg.exe"|"hxoutlook.exe"|"hxmail.exe"=>Some(Kind::Outlook),
+            _ if n.contains("wxwork")||n.contains("wecom")=>Some(Kind::WxWork),
+            _ if n.contains("dingtalk")||n.contains("dingding")=>Some(Kind::Dingtalk),
+            _ if n.contains("weixin")||n.contains("wechat")=>Some(Kind::Wechat),
+            _ if n.contains("outlook")||n.starts_with("olk")=>Some(Kind::Outlook),
             _=>None,
-        }
+        };
+        if k.is_some() { log(&format!("proc match name={name} kind={}",k.unwrap().key())); }
+        k
     }
 
 
@@ -221,11 +241,13 @@ mod imp {
         if let Some(ctx)=WAKE.get(){ctx.request_repaint();}
     }
     fn kind_of_aumid(a:&str)->Option<Kind>{
+        // AUMID 保险：钉钉/企微各版本 AUMID 不一（裸名/包名/中文名），
+        // 关键词全覆盖；wxwork 必须先于 wechat 判
         let a=a.to_lowercase();
         if a.contains("outlook")||a.contains("olk")||a.contains("hxmail") {Some(Kind::Outlook)}
-        else if a.contains("weixin")||a.contains("wechat")&&!a.contains("wxwork") {Some(Kind::Wechat)}
-        else if a.contains("wxwork")||a.contains("wecom") {Some(Kind::WxWork)}
-        else if a.contains("dingtalk") {Some(Kind::Dingtalk)}
+        else if a.contains("wxwork")||a.contains("wecom")||a.contains("work.weixin")||a.contains("企业微信") {Some(Kind::WxWork)}
+        else if a.contains("dingtalk")||a.contains("dingding")||a.contains("钉钉") {Some(Kind::Dingtalk)}
+        else if a.contains("weixin")||a.contains("wechat") {Some(Kind::Wechat)}
         // 日志实证：QQ 的 AUMID 就是裸 "QQ"，旧规则要求含 tencent 恒不匹配
         else if a=="qq"||a=="tim"||a.contains("tencent")||a.starts_with("qq.")||a.contains(".qq")||a.contains("qq!") {Some(Kind::Qq)}
         else {None}
@@ -250,10 +272,15 @@ mod imp {
                     let id=note.Id().unwrap_or(0); cur_ids.insert(id);
                     let aumid=note.AppInfo().and_then(|a|a.AppUserModelId())
                         .map(|s|s.to_string()).unwrap_or_default();
-                    if logged_aumids.insert(aumid.clone()){ log(&format!("toast aumid={aumid}")); }
-                    if let Some(k)=kind_of_aumid(&aumid){ present_kinds.insert(k.key()); }
+                    // 显示名通道（只看应用名不读内容）：AUMID 对不上时靠
+                    // 「钉钉/企业微信/DingTalk/WeCom」显示名兜底
+                    let disp=note.AppInfo().and_then(|a|a.DisplayInfo())
+                        .and_then(|d|d.DisplayName()).map(|s|s.to_string()).unwrap_or_default();
+                    if logged_aumids.insert(aumid.clone()){ log(&format!("toast aumid={aumid} app={disp}")); }
+                    let kind=kind_of_aumid(&aumid).or_else(||kind_of_aumid(&disp));
+                    if let Some(k)=kind{ present_kinds.insert(k.key()); }
                     if !first && !seen.contains(&id){
-                        if let Some(k)=kind_of_aumid(&aumid){
+                        if let Some(k)=kind{
                             // toast 创建时间（100ns/1601 起）→ SystemTime；
                             // 右键消除后才被轮询到的旧 toast 不得复活，
                             // 消除之后新到的 toast 创建时间 > 水位，正常上岛
@@ -349,7 +376,7 @@ mod imp {
                         let mut buf=[0u16;512];
                         let n=GetWindowTextW(h,&mut buf);
                         { let title=if n>0{String::from_utf16_lossy(&buf[..n as usize])}else{String::new()};
-                            let unread=title.contains("条新消息")||title.contains("new message")
+                            let unread=title.contains("条新消息")||title.contains("新消息")||title.contains("消息提醒")||title.contains("new message")
                                 ||title.contains("未读")||title.to_lowercase().contains("unread")
                                 ||(title.starts_with('(')&&title.contains(')'));
                             // 闪烁轮询兜底：不依赖标题（Outlook/QQ 闪烁窗标题常为空，
@@ -406,7 +433,7 @@ mod imp {
                     fg_kind!=Some(n.kind) && at.elapsed()<std::time::Duration::from_secs(300)
                 });
                 let mut cur:Vec<Notice>=active.values().map(|(n,_)|*n).collect();
-                cur.sort_by_key(|n|n.kind.key());
+                cur.sort_by_key(|n|match n.kind{Kind::Qq=>0,Kind::Wechat=>1,Kind::WxWork=>2,Kind::Dingtalk=>3,Kind::Outlook=>4}); // 固定顺序，防字母序插入时老图标换位跳动
                 let same=cur.len()==last_sent.len()&&cur.iter().zip(&last_sent)
                     .all(|(a,b)|a.kind==b.kind&&a.hwnd==b.hwnd);
                 if !same{log(&format!("send notices={:?}",cur.iter().map(|n|n.kind.key()).collect::<Vec<_>>()));last_sent=cur.clone();if tx.send(cur).is_err(){return;} if let Some(ctx)=WAKE.get(){ctx.request_repaint();}}
