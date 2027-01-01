@@ -293,7 +293,7 @@ pub mod imp {
             // CoInitializeSecurity 进程级只能成功一次且常输给媒体/音量线程（RPC_E_TOO_LATE），
             // 必须对每个代理 CoSetProxyBlanket（C# System.Management 内部替你做了）。
             let hr = CoSetProxyBlanket(&svc, 10 /* RPC_C_AUTHN_WINNT */, 0 /* RPC_C_AUTHZ_NONE */,
-                PCWSTR::null(), RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE,
+                PCWSTR::null(), RPC_C_AUTHN_LEVEL_PKT_PRIVACY /* C# System.Management default; CALL silently ignored on write */, RPC_C_IMP_LEVEL_IMPERSONATE,
                 None, EOAC_NONE);
             if hr.is_err() { eprintln!("[brightness] CoSetProxyBlanket failed: {hr:?}"); }
             Some(svc)
@@ -303,7 +303,7 @@ pub mod imp {
         unsafe {
             if let Ok(unk) = obj.cast::<windows::core::IUnknown>() {
                 let _ = CoSetProxyBlanket(&unk, 10, 0, PCWSTR::null(),
-                    RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE);
+                    RPC_C_AUTHN_LEVEL_PKT_PRIVACY /* C# System.Management default; CALL silently ignored on write */, RPC_C_IMP_LEVEL_IMPERSONATE, None, EOAC_NONE);
             }
         }
     }
@@ -355,19 +355,60 @@ pub mod imp {
     /// 99 新路径（不重复 WMI 旧改法）：IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS
     /// 直达显卡驱动的内屏亮度接口（\.\LCD），WMI 写后回读没变时兜底。
     fn brightness_set_ioctl(target: u8) -> bool {
+        use windows::Win32::Devices::DeviceAndDriverInstallation::*;
         use windows::Win32::Storage::FileSystem::*;
         use windows::Win32::System::IO::DeviceIoControl;
         const IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS: u32 = 0x0023_049C;
         const IOCTL_VIDEO_QUERY_DISPLAY_BRIGHTNESS: u32 = 0x0023_0498;
         #[repr(C)]
         struct DisplayBrightness { policy: u8, ac: u8, dc: u8 }
-        for dev in [r"\.\LCD", r"\.\DISPLAY1", r"\.\DISPLAY2"] {
+        // 枚举真实设备接口路径（\\.\LCD 等猜测路径全 open failed）：
+        // GUID_DEVINTERFACE_MONITOR + GUID_DEVINTERFACE_DISPLAY_ADAPTER
+        let mut paths: Vec<Vec<u16>> = Vec::new();
+        for guid in [
+            windows::core::GUID::from_u128(0xe6f07b5f_ee97_4a90_b076_33f57bf4eaa7),
+            windows::core::GUID::from_u128(0x5b45201d_f2f2_4f3b_85bb_30ff1f953599),
+        ] {
             unsafe {
-                let Ok(h) = CreateFileW(PCWSTR(wide(dev).as_ptr()),
-                    GENERIC_READ.0 | GENERIC_WRITE.0,
+                let Ok(set) = SetupDiGetClassDevsW(Some(&guid), PCWSTR::null(), None,
+                    DIGCF_PRESENT | DIGCF_DEVICEINTERFACE) else { continue };
+                let mut idx = 0u32;
+                loop {
+                    let mut iface = SP_DEVICE_INTERFACE_DATA {
+                        cbSize: std::mem::size_of::<SP_DEVICE_INTERFACE_DATA>() as u32,
+                        ..Default::default()
+                    };
+                    if SetupDiEnumDeviceInterfaces(set, None, &guid, idx, &mut iface).is_err() { break; }
+                    idx += 1;
+                    let mut need = 0u32;
+                    let _ = SetupDiGetDeviceInterfaceDetailW(set, &iface, None, 0, Some(&mut need), None);
+                    if need == 0 { continue; }
+                    let mut buf = vec![0u8; need as usize];
+                    let detail = buf.as_mut_ptr() as *mut SP_DEVICE_INTERFACE_DETAIL_DATA_W;
+                    (*detail).cbSize = std::mem::size_of::<SP_DEVICE_INTERFACE_DETAIL_DATA_W>() as u32;
+                    if SetupDiGetDeviceInterfaceDetailW(set, &iface, Some(detail), need, None, None).is_ok() {
+                        let path_ptr = std::ptr::addr_of!((*detail).DevicePath) as *const u16;
+                        let mut len = 0usize;
+                        while *path_ptr.add(len) != 0 { len += 1; }
+                        paths.push(std::slice::from_raw_parts(path_ptr, len + 1).to_vec());
+                    }
+                }
+                let _ = SetupDiDestroyDeviceInfoList(set);
+            }
+        }
+        blog(&format!("ioctl enumerated {} device paths", paths.len()));
+        for dev in &paths {
+            unsafe {
+                // 设备 IOCTL 常需 0 访问权限，GENERIC_WRITE 会被拒
+                let h = CreateFileW(PCWSTR(dev.as_ptr()), 0,
                     FILE_SHARE_READ | FILE_SHARE_WRITE, None,
-                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None) else {
-                    blog(&format!("ioctl open {dev} failed"));
+                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None)
+                    .or_else(|_| CreateFileW(PCWSTR(dev.as_ptr()),
+                        GENERIC_READ.0 | GENERIC_WRITE.0,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, None,
+                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None));
+                let Ok(h) = h else {
+                    blog(&format!("ioctl open {} failed", String::from_utf16_lossy(dev)));
                     continue;
                 };
                 let mut cur = DisplayBrightness { policy: 0, ac: 0, dc: 0 };
@@ -376,15 +417,15 @@ pub mod imp {
                     None, 0, Some(&mut cur as *mut _ as *mut _),
                     std::mem::size_of::<DisplayBrightness>() as u32,
                     Some(&mut ret), None);
-                blog(&format!("ioctl {dev} query ok={} policy={} ac={} dc={}",
-                    q.is_ok(), cur.policy, cur.ac, cur.dc));
-                // policy: 1=AC 2=DC 3=both；两边都写当前目标
+                blog(&format!("ioctl {} query ok={} policy={} ac={} dc={}",
+                    String::from_utf16_lossy(dev), q.is_ok(), cur.policy, cur.ac, cur.dc));
+                if q.is_err() { let _ = CloseHandle(h); continue; }
                 let set = DisplayBrightness { policy: 3, ac: target, dc: target };
                 let r = DeviceIoControl(h, IOCTL_VIDEO_SET_DISPLAY_BRIGHTNESS,
                     Some(&set as *const _ as *const _),
                     std::mem::size_of::<DisplayBrightness>() as u32,
                     None, 0, Some(&mut ret), None);
-                blog(&format!("ioctl {dev} set {target} ok={} err={:?}", r.is_ok(), r.as_ref().err()));
+                blog(&format!("ioctl set {target} ok={} err={:?}", r.is_ok(), r.as_ref().err()));
                 let _ = CloseHandle(h);
                 if r.is_ok() { return true; }
             }
@@ -468,7 +509,7 @@ pub mod imp {
             let Ok(in_inst) = in_class.SpawnInstance(0) else { return };
             blanket(&in_inst);
             let target = (v.clamp(0.0, 1.0) * 100.0).round() as i32;
-            let snapped = brightness_levels(&svc)
+            let levels_dbg = brightness_levels(&svc); blog(&format!("levels={levels_dbg:?} exec_path_pending")); let snapped = levels_dbg
                 .and_then(|levels| levels.into_iter()
                     .min_by_key(|l| (*l as i32 - target).abs()))
                 .map(|l| l as i32)
@@ -496,7 +537,7 @@ pub mod imp {
                     if let Some(out) = out_obj {
                         if let Some(rv) = variant_u8(&out, "ReturnValue") {
                             if rv != 0 {
-                                eprintln!("[brightness] WmiSetBrightness ReturnValue={rv} target={snapped}");
+                                blog(&format!("WmiSetBrightness ReturnValue={rv} target={snapped}"));
                             }
                         }
                     }
