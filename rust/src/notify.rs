@@ -60,6 +60,22 @@ mod imp {
 
     fn wide(s:&str)->Vec<u16>{s.encode_utf16().chain([0]).collect()}
 
+    pub fn log(m:&str){
+        if let Ok(d)=std::env::var("APPDATA"){
+            let dir=format!("{d}\\WindowsDecorator");let _=std::fs::create_dir_all(&dir);
+            use std::io::Write;
+            if let Ok(mut f)=std::fs::OpenOptions::new().create(true).append(true)
+                .open(format!("{dir}\\notify.log")){let _=writeln!(f,"{m}");}
+        }
+    }
+    fn proc_name(hwnd: HWND) -> Option<String> {
+        unsafe { let mut pid=0u32; GetWindowThreadProcessId(hwnd,Some(&mut pid));
+            if pid==0||pid==GetCurrentProcessId(){return None;}
+            let h=OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,false,pid).ok()?;
+            let mut buf=[0u16;260]; let n=GetModuleBaseNameW(h,None,&mut buf);
+            let _=CloseHandle(h); if n==0{return None;}
+            Some(String::from_utf16_lossy(&buf[..n as usize]).to_lowercase()) }
+    }
     fn kind_of(hwnd: HWND) -> Option<Kind> {
         unsafe {
             let mut pid=0u32; GetWindowThreadProcessId(hwnd,Some(&mut pid));
@@ -91,9 +107,9 @@ mod imp {
                 lpszClassName:PCWSTR(class.as_ptr()),..Default::default()};
             RegisterClassW(&wc);
             let hwnd=match CreateWindowExW(WINDOW_EX_STYLE(0),PCWSTR(class.as_ptr()),
-                PCWSTR::null(),WINDOW_STYLE(0),0,0,0,0,None,None,None,None){
+                PCWSTR::null(),WINDOW_STYLE(0x80000000),0,0,0,0,None,None,None,None){
                 Ok(h)=>h,Err(_)=>return};
-            let _=RegisterShellHookWindow(hwnd);
+            log(&format!("hook window ok register={:?}",RegisterShellHookWindow(hwnd).as_bool()));
             let shell_msg=RegisterWindowMessageW(PCWSTR(wide("SHELLHOOK").as_ptr()));
             let mut active:HashMap<&'static str,Notice>=HashMap::new();
             let mut last_sent:Vec<Notice>=Vec::new();
@@ -104,6 +120,7 @@ mod imp {
                 if r==WAIT_OBJECT_0{
                     while PeekMessageW(&mut msg,None,0,0,PM_REMOVE).as_bool(){
                         if msg.message==shell_msg{
+                            log(&format!("shell code={:#x} proc={:?}",msg.wParam.0,proc_name(HWND(msg.lParam.0 as *mut _))));
                             // HSHELL_FLASH=0x8006，lParam=闪烁窗口
                             if msg.wParam.0==0x8006{
                                 let h=HWND(msg.lParam.0 as *mut _);
@@ -117,6 +134,22 @@ mod imp {
                         let _=TranslateMessage(&msg);DispatchMessageW(&msg);
                     }
                 }
+                // 兜底轮询：QQ/微信标题未读标记（只判有无，不读/不记内容）
+                unsafe extern "system" fn enum_cb(h:HWND,l:LPARAM)->BOOL{
+                    let active=&mut *(l.0 as *mut HashMap<&'static str,Notice>);
+                    if let Some(k)=kind_of(h){
+                        let mut buf=[0u16;512];
+                        let n=GetWindowTextW(h,&mut buf);
+                        if n>0{ let title=String::from_utf16_lossy(&buf[..n as usize]);
+                            let unread=title.contains("条新消息")||title.contains("new message")
+                                ||(title.starts_with('(')&&title.contains(')'));
+                            if unread && GetForegroundWindow()!=h{
+                                active.insert(k.key(),Notice{kind:k,hwnd:h.0 as isize});
+                            } }
+                    }
+                    BOOL(1)
+                }
+                let _=EnumWindows(Some(enum_cb),LPARAM(&mut active as *mut _ as isize));
                 let fg=GetForegroundWindow();
                 active.retain(|_,n|{
                     let h=HWND(n.hwnd as *mut _);

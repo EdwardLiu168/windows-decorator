@@ -87,6 +87,7 @@ struct App {
     sort_btn_rect: Option<Rect>,
     sort_pop_rect: Option<Rect>,
     cap_w_disp: Option<f32>,
+    compact_p: f32, compact_v: f32,
     cap_w_v: f32,
     pos_base: f64,
     pos_at: Option<Instant>,
@@ -388,7 +389,7 @@ impl App {
             sort_last: None,
             sort_btn_rect: None,
             sort_pop_rect: None,
-            cap_w_disp: None,
+            cap_w_disp: None, compact_p: 0.0, compact_v: 0.0,
             cap_w_v: 0.0,
             pos_base: 0.0,
             pos_at: None,
@@ -1126,11 +1127,24 @@ impl eframe::App for App {
         let fullscreen_hidden = mode == system::DisplayMode::Fullscreen
             && !(self.summoned && self.s.hotkey_overrides_fullscreen);
         let compact = mode == system::DisplayMode::Maximized && !self.expanded && !self.summoned;
+        // 紧凑↔正常同弹簧连续过渡：compact_p 1=紧凑 0=正常，展开时与 p 同时跑，
+        // 紧凑胶囊直接果冻长成大岛，不先变正常胶囊（两段式已废）
+        {
+            let tgt = if compact {1.0} else {0.0};
+            let mut rem = spring_dt;
+            while rem > 0.0 { let h=rem.min(1.0/480.0);
+                let f = stiffness*(tgt-self.compact_p)-damping*self.compact_v;
+                self.compact_v += f*h; self.compact_p += self.compact_v*h; rem-=h; }
+            if (self.compact_p-tgt).abs()<0.002 && self.compact_v.abs()<0.03 {
+                self.compact_p=tgt; self.compact_v=0.0;
+            } else { ctx.request_repaint(); }
+        }
+        let cp = self.compact_p.clamp(-0.08,1.18);
         // 动画期间冻结起止尺寸（C# AnimateTo 捕获 from/to）：歌词换行/页面
         // 高度中途变化不许拽跳正在跑的果冻；落稳后释放，下一动画重新捕获
         if animating {
             if self.anim_capsule_w.is_none() {
-                self.anim_capsule_w = Some(if compact { 110.0 } else { self.capsule_width(ctx) });
+                self.anim_capsule_w = Some(self.capsule_width(ctx));
                 self.anim_exp_h = Some(if self.page == Page::Main { self.main_height() } else { DETAIL_H });
             }
         } else {
@@ -1138,7 +1152,7 @@ impl eframe::App for App {
             self.anim_exp_h = None;
         }
         let capsule_w = self.anim_capsule_w
-            .unwrap_or_else(|| if compact { 110.0 } else { self.capsule_width(ctx) });
+            .unwrap_or_else(|| self.capsule_width(ctx));
         let exp_h = self.anim_exp_h
             .unwrap_or_else(|| if self.page == Page::Main { self.main_height() } else { DETAIL_H });
         // 胶囊宽度弹簧：歌词换行/预警/通知/天气变化改宽时平滑伸缩不跳变，
@@ -1173,17 +1187,18 @@ impl eframe::App for App {
         };
         // 宽/高/圆角/顶距全部随弹簧 p（含过冲）插值，与 C# OnRenderingFrame 一致：
         // 顶距胶囊 12 → 大岛 8，展开时整岛微微上浮，果冻感一半来自这里
-        let w = (capsule_w + (EXPANDED_W - capsule_w) * p).max(60.0);
-        let base_h = if compact { 30.0 } else { CAPSULE_H };
+        let base_w = capsule_w + (110.0 - capsule_w) * cp;
+        let w = (base_w + (EXPANDED_W - base_w) * p).max(60.0);
+        let base_h = CAPSULE_H + (30.0 - CAPSULE_H) * cp;
         let mut h = (base_h + (exp_h - base_h) * p).max(28.0);
         // 88：收起态过冲不许矮过胶囊高，否则内容下半截被裁
-        if !self.expanded && !compact { h = h.max(CAPSULE_H); }
-        let top = if compact { 8.0 } else { 12.0 + (8.0 - 12.0) * p };
+        if !self.expanded { h = h.max(base_h); }
+        let top = 12.0 + (8.0 - 12.0) * p.max(cp);
         // 偏移夹紧不许出窗被裁（第 31/46 条）
         let max_off = ((view_w - w) / 2.0 - 4.0).max(0.0);
         let cx = view_w / 2.0 + self.s.island_offset_x.clamp(-max_off, max_off);
         let island = Rect::from_min_size(pos2(cx - w / 2.0, top), vec2(w, h));
-        let radius = if compact { 15.0 } else { (24.0 + (36.0 - 24.0) * p).max(0.0) };
+        let radius = ((24.0 + (36.0 - 24.0) * p) + (15.0 - 24.0) * cp * (1.0-p)).max(0.0);
         // 全局光标（物理像素→窗口逻辑坐标）：穿透/悬停召唤/点岛外都靠它
         let ppp = ctx.pixels_per_point();
         let outer = ctx.input(|i| i.viewport().outer_rect);
@@ -1386,9 +1401,12 @@ impl eframe::App for App {
                 }
 
                 // 内容：展开程度决定画胶囊还是大岛（过渡中交叉淡入淡出）
-                if compact {
+                if cp > 0.02 && p < 0.45 {
+                    ui.set_opacity((cp * (1.0 - p / 0.45)).clamp(0.0,1.0));
                     self.draw_compact(ui, island);
-                } else {
+                    ui.set_opacity(1.0);
+                }
+                if !(cp > 0.98 && p < 0.02) {
                     // 交叉淡入淡出 + 内容缩放，公式与 C# OnRenderingFrame 一致：
                     // contentP=clamp((t-0.1)/0.9)，大岛透明度展开=contentP/收起=1-contentP，
                     // 内容 0.96→1.0 EaseOutCubic、原点顶部中心。
@@ -1400,7 +1418,7 @@ impl eframe::App for App {
                     // 旧版收起用 1-content_p，p=1 起步瞬间 alpha=0，
                     // 大岛内容先闪没、岛体再缩，就是 Edward 说的闪一下
                     let (exp_alpha, scale) = (content_p, 0.96 + 0.04 * ease);
-                    let cap_alpha = ((0.45 - p) / 0.35).clamp(0.0, 1.0);
+                    let cap_alpha = ((0.45 - p) / 0.35).clamp(0.0, 1.0) * (1.0 - cp).clamp(0.0,1.0);
                     if cap_alpha > 0.0 {
                         ui.set_opacity(cap_alpha);
                         self.draw_capsule(ui, island, time, cap_alpha);
