@@ -195,8 +195,12 @@ mod imp {
         for (score,h,desc) in st.2.iter().take(5) {
             log(&format!("candidate kind={} score={score} hwnd={h} {desc}",kind.key()));
         }
-        // 阈值以下宁可拉 exe 唤主窗，也不打开辅助黑窗
-        st.2.first().filter(|(score,_,_)|*score>=40).map(|(_,h,_)|*h)
+        // 日志实证（2027-01-01）：QQ 候选全 vis=false iconic=false，
+        // 1200x900/1413x1163 隐藏窗评分最高，硬 Show 打开的就是错窗/黑窗。
+        // 只有可见或最小化的窗才可信；全隐藏时返回 None，拉 exe 靠
+        // 单实例唤出真主窗，绝不乱 Show 隐藏辅助窗。
+        st.2.first().filter(|(score,_,desc)|*score>=40
+            && (desc.contains("vis=true")||desc.contains("iconic=true"))).map(|(_,h,_)|*h)
     }
     fn score_window(kind: Kind, w: HWND, notice_hwnd: isize) -> Option<(i32,String)> {
         unsafe {

@@ -125,6 +125,7 @@ struct App {
     notice_empty_since: Option<Instant>, mem_log_at: Option<Instant>,
     dnd_p: f32, dnd_v: f32, dnd_last: Option<Instant>,
     batt_p: f32, batt_v: f32, batt_last: Option<Instant>, batt_init: bool,
+    ime_native: Option<bool>, ime_show_until: Option<Instant>, ime_p: f32, ime_v: f32, ime_poll_at: Option<Instant>,
     notice_rx: Receiver<Vec<notify::Notice>>,
 }
 
@@ -445,7 +446,7 @@ impl App {
             page_anim_at: None,
             page_dir: 1.0,
             mode_cache: None,
-            notices: Vec::new(), last_notices: Vec::new(), notice_icon_rects: Vec::new(), notice_anim: Default::default(), notice_anim_at: None, notice_empty_since: None, mem_log_at: None, dnd_p: 0.0, dnd_v: 0.0, dnd_last: None, batt_p: 0.0, batt_v: 0.0, batt_last: None, batt_init: false,
+            notices: Vec::new(), last_notices: Vec::new(), notice_icon_rects: Vec::new(), notice_anim: Default::default(), notice_anim_at: None, notice_empty_since: None, mem_log_at: None, dnd_p: 0.0, dnd_v: 0.0, dnd_last: None, batt_p: 0.0, batt_v: 0.0, batt_last: None, batt_init: false, ime_native: None, ime_show_until: None, ime_p: 0.0, ime_v: 0.0, ime_poll_at: None,
             notice_rx: { let (tx,rx)=channel(); notify::start(tx); rx },
         }
     }
@@ -1224,10 +1225,29 @@ impl eframe::App for App {
             if !self.expanded { system::trim_working_set(); }
             system::log_memory(self.textures.len());
         }
+        // 输入法中英指示：Shift 切换时天气图标淡出显示中/英 1.6s 淡回
+        if self.s.ime_indicator && self.ime_poll_at.map(|t|t.elapsed()>Duration::from_millis(80)).unwrap_or(true) {
+            self.ime_poll_at=Some(Instant::now());
+            if let Some(native)=system::ime_native() {
+                if let Some(prev)=self.ime_native {
+                    if prev!=native { self.ime_show_until=Some(Instant::now()+Duration::from_millis(1600)); }
+                }
+                self.ime_native=Some(native);
+            }
+        }
+        {
+            let tgt=if self.s.ime_indicator && self.ime_show_until.map(|t|Instant::now()<t).unwrap_or(false){1.0}else{0.0};
+            let mut rem=spring_dt;
+            while rem>0.0{let h=rem.min(1.0/480.0);
+                let f=stiffness*(tgt-self.ime_p)-damping*self.ime_v;
+                self.ime_v+=f*h; self.ime_p+=self.ime_v*h; rem-=h;}
+            if (self.ime_p-tgt).abs()<0.002 && self.ime_v.abs()<0.03 { self.ime_p=tgt; self.ime_v=0.0; }
+        }
         // 满帧动画；静止 50ms 刷新（胶囊图标动画/托盘/穿透判定，第 53 条）
         if animating || self.media.playing || self.power_notice.is_some()
             || (self.notice_p - if self.active_notices().is_empty() {0.0} else {1.0}).abs() > 0.002
             || (self.sort_p - if self.sort_open { 1.0 } else { 0.0 }).abs() > 0.002
+            || self.ime_p > 0.002 || self.ime_show_until.map(|t|Instant::now()<t).unwrap_or(false)
             || self.page_anim_at.map(|t| t.elapsed() < Duration::from_millis(320)).unwrap_or(false) {
             ctx.request_repaint();
         } else {
@@ -1874,10 +1894,21 @@ impl App {
         if let Some(wx) = self.weather.clone() {
             let kind = weather_kind(wx.code, night);
             let bob = ((time * 1.6).sin() as f32) * 1.2; // 53 图标轻动画
-            if let Some(b64) = assets::weather_icon(kind) {
-                self.draw_tex(ui, Rect::from_center_size(pos2(x + 11.0, cy + bob), vec2(22.0, 22.0)), kind, b64);
-            } else {
-                draw_weather_icon(&p, pos2(x + 11.0, cy), 22.0, wx.code, time, night);
+            let ime_t = self.ime_p.clamp(0.0, 1.0);
+            if ime_t < 0.98 {
+                ui.set_opacity(base_alpha * (1.0 - ime_t));
+                if let Some(b64) = assets::weather_icon(kind) {
+                    self.draw_tex(ui, Rect::from_center_size(pos2(x + 11.0, cy + bob), vec2(22.0, 22.0)), kind, b64);
+                } else {
+                    draw_weather_icon(&p, pos2(x + 11.0, cy), 22.0, wx.code, time, night);
+                }
+                ui.set_opacity(base_alpha);
+            }
+            if ime_t > 0.02 {
+                let label = if self.ime_native.unwrap_or(true) { "中" } else { "英" };
+                let pop = 1.0 + 0.25 * (ime_t * std::f32::consts::PI).sin() * (1.0 - ime_t);
+                p.text(pos2(x + 11.0, cy), Align2::CENTER_CENTER, label,
+                       bold(15.0 * pop), with_alpha(accent, ime_t));
             }
             x += 28.0;
             if !lyric_mode {
@@ -3088,6 +3119,8 @@ impl App {
                 changed |= toggle_row(ui, "钉钉新消息", accent, &mut s.notify_dingtalk);
                 changed |= toggle_row(ui, "Outlook 新邮件", accent, &mut s.notify_outlook);
             }
+            section(ui, "输入法");
+            changed |= toggle_row(ui, "中英切换指示（Shift 时显示）", accent, &mut s.ime_indicator);
             section(ui, "逻辑规则（自定义）");
             changed |= toggle_row(ui, "快捷键呼出可覆盖全屏自动隐藏", accent, &mut s.hotkey_overrides_fullscreen);
             changed |= toggle_row(ui, "天气预警优先于歌词显示", accent, &mut s.warning_top_priority);

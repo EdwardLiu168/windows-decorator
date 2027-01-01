@@ -35,6 +35,7 @@ pub mod imp {
     pub fn volume_watch_start(_tx: Sender<f32>) {}
     pub fn tray_start(_tx: Sender<&'static str>) {}
     pub fn hotkey_stop(_tid: u32) {}
+    pub fn ime_native() -> Option<bool> { None }
 }
 
 #[cfg(windows)]
@@ -750,6 +751,25 @@ pub mod imp {
             let _ = UnregisterHotKey(None, 1);
         });
         ready_rx.recv().unwrap_or_else(|_| Err("热键线程启动失败".into()))
+    }
+    pub fn ime_native() -> Option<bool> {
+        // 输入法中英：前台窗默认 IME 窗 WM_IME_CONTROL 查转换模式，
+        // IME_CMODE_NATIVE=中文。只判状态不读输入内容。
+        #[link(name="imm32")]
+        extern "system" { fn ImmGetDefaultIMEWnd(h: HWND) -> HWND; }
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.0.is_null() { return None; }
+            let tid = GetWindowThreadProcessId(fg, None);
+            let hkl = GetKeyboardLayout(tid).0 as usize;
+            let lang = (hkl & 0xFFFF) as u16;
+            if lang != 0x0804 && lang != 0x0404 && lang != 0x0C04 { return None; }
+            let ime = ImmGetDefaultIMEWnd(fg);
+            if ime.0.is_null() { return None; }
+            // WM_IME_CONTROL=0x0283, IMC_GETCONVERSIONMODE=0x0001
+            let mode = SendMessageW(ime, 0x0283, WPARAM(0x0001), LPARAM(0)).0;
+            Some(mode & 0x0001 != 0)
+        }
     }
     pub fn hotkey_stop(tid: u32) {
         unsafe { let _ = PostThreadMessageW(tid, WM_QUIT, WPARAM(0), LPARAM(0)); }

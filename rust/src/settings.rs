@@ -40,7 +40,8 @@ pub struct Settings {
     pub notify_enabled: bool,
     pub notify_qq: bool, pub notify_wechat: bool, pub notify_wxwork: bool,
     pub notify_dingtalk: bool, pub notify_outlook: bool,
-    pub dnd: bool, // 免打扰月亮，持久化   // 多音乐选择器锁定目标（第 4/44 条），空=自动
+    pub dnd: bool, // 免打扰月亮，持久化
+    pub ime_indicator: bool, // 输入法中英切换指示，默认开   // 多音乐选择器锁定目标（第 4/44 条），空=自动
 }
 
 impl Default for Settings {
@@ -79,7 +80,7 @@ impl Default for Settings {
             selected_music_app: String::new(),
             notify_enabled: true,
             notify_qq: true, notify_wechat: true, notify_wxwork: true,
-            notify_dingtalk: true, notify_outlook: true, dnd: false,
+            notify_dingtalk: true, notify_outlook: true, dnd: false, ime_indicator: true,
         }
     }
 }
